@@ -8,12 +8,7 @@ use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Date;
 use Pushery\FrontlineApi\Http\GatewayCheck;
-use Pushery\FrontlineApi\Http\GatewaySignature;
-use Pushery\FrontlineApi\Http\SignatureVerdict;
-use Pushery\FrontlineApi\Http\SignedRequest;
-use Pushery\FrontlineApi\Routing\RouteChecks;
 
 /**
  * Trusts the gateway as the only proxy of a request it sent, right after the proxies the application
@@ -42,7 +37,7 @@ final readonly class TrustGateway
     {
         $address = $request->server->get('REMOTE_ADDR');
 
-        if (! is_string($address) || ! $this->isGatewayAddress($address) || ! $this->signedByTheGateway($request)) {
+        if (! is_string($address) || ! $this->isGatewayAddress($address) || ! GatewayCheck::signedBeforeRouting($request, $this->config, $this->app)) {
             return $next($request);
         }
 
@@ -76,20 +71,5 @@ final readonly class TrustGateway
         $packed = inet_pton(trim($entry));
 
         return $packed === false ? null : $packed;
-    }
-
-    private function signedByTheGateway(Request $request): bool
-    {
-        if (! GatewayCheck::required($this->config, $this->app)) {
-            return true;
-        }
-
-        return GatewaySignature::verify(
-            array_values(array_filter($request->headers->all('frontline-signature'), is_string(...))),
-            SignedRequest::of($request),
-            GatewayCheck::accepted($this->config),
-            Date::now()->getTimestamp(),
-            RouteChecks::LONGEST_TIMEOUT_SECONDS,
-        ) === SignatureVerdict::Valid;
     }
 }

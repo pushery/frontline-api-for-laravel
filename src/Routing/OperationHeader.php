@@ -17,7 +17,8 @@ use Illuminate\Http\Request;
  * header counts only when the request sends it exactly once, with a value that is not empty, as the
  * gateway reads it. A request that names no operation this way counts as `other`, the name the
  * gateway counts every undeclared operation under, unless {@see self::faultOf()} names a header that
- * leaves it without one the limits could rely on: such a request is refused.
+ * leaves it without one the limits could rely on, such as a header the operation rests on sent more
+ * than once: such a request is refused.
  *
  * Neither this class nor the gateway reads the message, so on such a route the operation rests on the
  * MCP server refusing a request whose `Mcp-Method` or `Mcp-Name` does not match the message it
@@ -83,23 +84,42 @@ final class OperationHeader
     }
 
     /**
-     * The header that leaves a request on a route whose header is `mcp-method` without an operation
-     * the limits could rely on, or null where none does. It is `MCP-Protocol-Version` for a request
+     * The header that leaves a request without an operation the limits could rely on, or null where
+     * none does. A header the operation rests on that the request sends more than once is one, since
+     * the gateway cannot tell which of the copies the application reads. On a route whose header is
+     * not `mcp-method` that is the route's header, written as the gateway writes it, with the letter
+     * at its start and each letter after a hyphen in capitals, such as `Batch-Operation`. On a route
+     * whose header is `mcp-method` it is, in the gateway's order, `MCP-Protocol-Version` for a request
      * that sends no version, sends it twice, or sends one of another form or before 2026-07-28, since a
-     * server runs the tools of an earlier version without comparing any header with the message, and
-     * `Mcp-Name` for a name in Base64 that does not decode, which a server may decode more leniently.
-     * The gateway refuses such a request outside observe mode, and Laravel's own limits refuse it in
-     * either mode, both as `malformed_request` with this header as its source.
+     * server runs the tools of an earlier version without comparing any header with the message, then
+     * `Mcp-Method` for a method sent twice, then, for a method that calls, reads or gets something by
+     * name, `Mcp-Name` for a name sent twice or in Base64 that does not decode, which a server may
+     * decode more leniently. The gateway refuses such a request outside observe mode, and Laravel's
+     * own limits refuse it in either mode, both as `malformed_request` with this header as its source.
+     *
+     * @param  string  $header  the route's operation header, in lower case
      */
-    public static function faultOf(Request $request): ?string
+    public static function faultOf(Request $request, string $header): ?string
     {
+        if ($header !== self::MCP) {
+            return self::sentMoreThanOnce($request, $header) ? ucwords($header, '-') : null;
+        }
+
         if (! self::namesOperations(self::sentOnce($request, 'MCP-Protocol-Version'))) {
             return 'MCP-Protocol-Version';
         }
 
-        $name = in_array(self::sentOnce($request, 'Mcp-Method'), self::MCP_NAMED_METHODS, true) ? self::sentOnce($request, 'Mcp-Name') : null;
+        if (self::sentMoreThanOnce($request, 'Mcp-Method')) {
+            return 'Mcp-Method';
+        }
 
-        return $name !== null && self::nameOf($name) === null ? 'Mcp-Name' : null;
+        if (! in_array(self::sentOnce($request, 'Mcp-Method'), self::MCP_NAMED_METHODS, true)) {
+            return null;
+        }
+
+        $name = self::sentOnce($request, 'Mcp-Name');
+
+        return self::sentMoreThanOnce($request, 'Mcp-Name') || ($name !== null && self::nameOf($name) === null) ? 'Mcp-Name' : null;
     }
 
     /**
@@ -156,5 +176,14 @@ final class OperationHeader
         $values = $request->headers->all($name);
 
         return count($values) === 1 && is_string($values[0]) && $values[0] !== '' ? $values[0] : null;
+    }
+
+    /**
+     * Whether the request sends a header more than once, an empty copy included, as the gateway
+     * counts the copies of a header.
+     */
+    private static function sentMoreThanOnce(Request $request, string $name): bool
+    {
+        return count($request->headers->all($name)) > 1;
     }
 }

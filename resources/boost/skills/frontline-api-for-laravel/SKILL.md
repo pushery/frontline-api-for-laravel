@@ -188,6 +188,11 @@ use Pushery\FrontlineApi\Limits\SecondLine;
 SecondLine::register(fn (Request $request): ?string => $request->user()?->tier);
 ```
 
+In observe mode the gateway sends a request whose key it does not know yet without the key. Where
+the application checks keys itself, pass `keyOf:`, a closure that returns the `Key` it checked the
+request with, as the key source writes it, or null, and such a request counts under that key. Return
+a key only once its fingerprint matched the request's credential.
+
 Where the application describes its API with Scramble, attach the package's transformer in the
 same `boot` method, so the OpenAPI document carries each route's ability, limit class and largest
 request body, the same as the route list:

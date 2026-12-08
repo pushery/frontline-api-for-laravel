@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use Pushery\FrontlineApi\Contracts\TierSource;
 use Pushery\FrontlineApi\Exceptions\InvalidRouteDeclaration;
 use Pushery\FrontlineApi\Http\GatewayRequest;
+use Pushery\FrontlineApi\Keys\Key;
 use Pushery\FrontlineApi\Routing\OperationHeader;
 use Pushery\FrontlineApi\Routing\RouteDeclarations;
 use Pushery\FrontlineApi\Support\SheetJson;
@@ -39,11 +40,17 @@ use Pushery\FrontlineApi\Tiers\Counter;
  *   client address or per value of the named parameter, every request without a value for it
  *   together.
  *
- * On a route whose operations follow the Model Context Protocol, a request that names no version whose
+ * A request the gateway sends without a key on a route that takes one, as observe mode sends one
+ * whose key the gateway does not know yet, such as a key issued after the last key sheet it read,
+ * counts by the key the application checked it with, where the registration names the way to it, and
+ * by nothing otherwise.
+ *
+ * On a route with operations, a request that sends a header its operation rests on more than once,
+ * and on a route whose operations follow the Model Context Protocol one that names no version whose
  * headers name its operation, or an `Mcp-Name` in Base64 that does not decode, counts against nothing.
  * It gets the gateway's 400 `malformed_request` with that header as its source, the answer the gateway
- * gives it outside observe mode, because the server runs the tool its message names whatever class it
- * would count in (see {@see OperationHeader::faultOf()}).
+ * gives it outside observe mode, because the application runs the operation it reads, whatever class
+ * the request would count in (see {@see OperationHeader::faultOf()}).
  *
  * A refusal names the wait until its window ends, the calendar minute or second, as the
  * gateway's does. Where a limit per second and one per minute refuse the same request, it names
@@ -73,20 +80,22 @@ final class SecondLine
 
     /**
      * @param  Closure(Request): (string|null)  $tierOf  the name of the tier of the request's caller, or null for a caller without one
+     * @param  (Closure(Request): (Key|null))|null  $keyOf  the key the application checked the request with, as its key source writes it, or null where it checked none; asked only for a request the gateway sent without a key
      */
-    public static function register(Closure $tierOf, int $marginPercent = self::DEFAULT_MARGIN_PERCENT): void
+    public static function register(Closure $tierOf, int $marginPercent = self::DEFAULT_MARGIN_PERCENT, ?Closure $keyOf = null): void
     {
-        RateLimiter::for(self::LIMITER, static fn (Request $request): Limit|array|Response => self::limits($request, $tierOf, max(0, $marginPercent)));
+        RateLimiter::for(self::LIMITER, static fn (Request $request): Limit|array|Response => self::limits($request, $tierOf, max(0, $marginPercent), $keyOf));
     }
 
     /**
      * The limits the request counts against, or no limit where nothing counts it, or the gateway's
-     * refusal of a request on an MCP route that names no operation the limits could rely on.
+     * refusal of a request on a route with operations that names none the limits could rely on.
      *
      * @param  Closure(Request): (string|null)  $tierOf
+     * @param  (Closure(Request): (Key|null))|null  $keyOf
      * @return Limit|list<Limit>|Response
      */
-    private static function limits(Request $request, Closure $tierOf, int $margin): Limit|array|Response
+    private static function limits(Request $request, Closure $tierOf, int $margin, ?Closure $keyOf): Limit|array|Response
     {
         $route = $request->route();
 
@@ -112,7 +121,7 @@ final class SecondLine
         }
 
         $gateway = GatewayRequest::of($request);
-        $fault = $entry['operation_header'] === OperationHeader::MCP ? OperationHeader::faultOf($request) : null;
+        $fault = $entry['operation_header'] === null ? null : OperationHeader::faultOf($request, $entry['operation_header']);
 
         if ($gateway instanceof GatewayRequest && $fault !== null) {
             return self::malformed($fault, $gateway->requestId);
@@ -124,15 +133,16 @@ final class SecondLine
             return Limit::none();
         }
 
+        [$keyId, $tenant] = self::caller($request, $gateway, $keyOf);
         $writes = in_array($entry['effect'], ['write', 'delete'], true);
         $seconds = [];
         $minutes = [];
         $writesPerMinute = [];
         // A class that counts only tenants counts a key that acts for none by the tenant's numbers,
         // as the gateway does, so that no key passes a class uncounted.
-        [$keyCounter, $tenantCounter] = ! $class->key instanceof Counter && $gateway->tenant === null ? [$class->tenant, null] : [$class->key, $class->tenant];
+        [$keyCounter, $tenantCounter] = ! $class->key instanceof Counter && $tenant === null ? [$class->tenant, null] : [$class->key, $class->tenant];
 
-        foreach (['key' => [$keyCounter, $gateway->keyId], 'tenant' => [$tenantCounter, $gateway->tenant]] as $subject => [$counter, $id]) {
+        foreach (['key' => [$keyCounter, $keyId], 'tenant' => [$tenantCounter, $tenant]] as $subject => [$counter, $id]) {
             if (! $counter instanceof Counter || $id === null) {
                 continue;
             }
@@ -158,6 +168,22 @@ final class SecondLine
         $limits = [...$seconds, ...$minutes, ...$writesPerMinute];
 
         return $limits === [] ? Limit::none() : $limits;
+    }
+
+    /**
+     * The identifier of the key and the tenant a request counts for: the ones the gateway sent, and
+     * for a request it sent without a key, the ones of the key the application checked it with, where
+     * the registration names the way to it. Such a key counts under its own identifier, as the
+     * gateway's would once the gateway knows it.
+     *
+     * @param  (Closure(Request): (Key|null))|null  $keyOf
+     * @return array{string|null, string|null}
+     */
+    private static function caller(Request $request, GatewayRequest $gateway, ?Closure $keyOf): array
+    {
+        $key = $gateway->keyId === null && $keyOf instanceof Closure ? $keyOf($request) : null;
+
+        return $key instanceof Key ? [$key->id, $key->tenant] : [$gateway->keyId, $gateway->tenant];
     }
 
     /**
@@ -215,8 +241,9 @@ final class SecondLine
     }
 
     /**
-     * The gateway's answer to a request on an MCP route that names no operation the limits could rely
-     * on, through the header given: 400 with the error `malformed_request`, that header its source.
+     * The gateway's answer to a request on a route with operations that names none the limits could
+     * rely on, through the header given: 400 with the error `malformed_request`, that header its
+     * source.
      */
     private static function malformed(string $header, string $requestId): Response
     {
