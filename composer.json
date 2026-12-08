@@ -57,7 +57,7 @@
     "phpstan/phpstan": "^2.3.5",
     "phpstan/phpstan-deprecation-rules": "^2.0.5",
     "predis/predis": "^3.7.1",
-    "pushery/sqlens-for-laravel": "^0.38.0",
+    "pushery/sqlens-for-laravel": "^0.40.0",
     "rector/rector": "^2.7.0",
     "spaze/phpstan-disallowed-calls": "^4.12",
     "symfony/yaml": "^7.4.17 || ^8.1.5"

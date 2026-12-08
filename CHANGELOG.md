@@ -4,6 +4,14 @@ All notable changes to `pushery/frontline-api-for-laravel` are documented here. 
 
 A release carries only the sections that have an entry, in this order: `### ⚠️ Breaking`, `### ✨ Added`, `### 🔧 Changed`, `### ⚡ Performance`, `### 🐛 Fixed`, `### 🔒 Security`, `### 🧹 Deprecated`, `### 🗑️ Removed` and `### 📚 Documentation`.
 
+## [0.1.1] - 2026-12-08
+
+### 🔒 Security
+
+- **Laravel's own limits refuse a request that sends a header its operation rests on twice.** On a route with operations, a request that sends the operation header more than once, and on an MCP route one that sends `Mcp-Method` twice or, for a call, read or get, `Mcp-Name` twice, gets the gateway's 400 `malformed_request` with that header as its source and counts against nothing. The gateway refuses such a request outside observe mode, and alone refuses a header written with `_` or `.` in place of a `-`, which PHP reads as the header itself.
+- **Laravel's own limits can count a request the gateway sends without a key.** In observe mode the gateway sends a request whose key it does not know yet, such as a key issued after the last key sheet it read, without the key. `SecondLine::register()` takes `keyOf:`, a closure that returns the `Key` the application checked such a request with, and counts the request under that key and its tenant, as it counts the key once the gateway knows it.
+- **In maintenance, the API host answers only the gateway.** A request on the API host that the gateway did not sign gets the 404 of an unknown path during maintenance, a request to the secret path of `php artisan down --secret` included; only a signed request gets the 503 of maintenance or the redirect that sets the bypass cookie. The signature is checked within the longest timeout a route can declare. With the safety switch off, in `local` and `testing`, every request gets the answer of maintenance as before.
+
 ## [0.1.0] - 2026-12-02
 
 ### ✨ Added
@@ -67,5 +75,6 @@ A release carries only the sections that have an entry, in this order: `### ⚠�
 - **The gateway.** The requirements and the Boost skill name the Frontline API gateway, which runs as a separate service in front of the API host and is not publicly available yet.
 - **The quick start.** The README's usage section names every setting a first publication needs in `config/frontline-api.php`: the product, its environment, the API host, the Redis connection, the disk for the copies, and the classes the keys and tiers come from. It also says that the scheduler and a queue worker have to run.
 
-[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/pushery/frontline-api-for-laravel/releases/tag/v0.1.0
