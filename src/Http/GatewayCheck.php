@@ -61,7 +61,7 @@ final class GatewayCheck
         }
 
         return GatewaySignature::verify(
-            array_values(array_filter($request->headers->all('frontline-signature'), is_string(...))),
+            array_values(array_filter($request->headers->all(GatewaySignature::HEADER), is_string(...))),
             SignedRequest::of($request),
             self::accepted($config),
             Date::now()->getTimestamp(),

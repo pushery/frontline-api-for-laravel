@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Pushery\FrontlineApi\Routing\ApiHost;
 use Pushery\FrontlineApi\Support\EnvSwitch;
 use Pushery\FrontlineApi\Support\EnvValue;
 
@@ -22,9 +23,11 @@ return [
     | Every value below is read typed: a switch with EnvSwitch::read(), a number
     | tested and held to its floor before it is cast, a name checked against its
     | form. A value of another form reads as the default, or as not set where a
-    | setting has no default. A switch is the one exception: a missing or empty
-    | line keeps its default, and a spelling that names neither on nor off stops
-    | the boot with an error that names the variable.
+    | setting has no default. A switch is the one exception: `true`, `(true)`,
+    | `1`, `yes` and `on` switch it on, `false`, `(false)`, `0`, `no` and `off`
+    | switch it off, and a missing or empty line keeps its default, as do
+    | `empty`, `(empty)`, `null` and `(null)`. A spelling that names neither on
+    | nor off stops the boot with an error that names the variable.
     |
     */
 
@@ -36,8 +39,8 @@ return [
     | Every sheet names the product and the environment it is for, and a
     | gateway refuses a sheet for another product or environment than its own.
     | The product is the name the keys start with, 2 to 10 letters a-z; the
-    | environment is `live` or `test`. Neither has a default, so nothing is
-    | scheduled or published until both are set.
+    | environment is `live` or `test`. Neither has a default, and until both
+    | are set no sheet is published and the meter stream is not read.
     |
     */
     'product' => EnvValue::matching(env('FRONTLINE_API_PRODUCT'), '/\A[a-z]{2,10}\z/'),
@@ -50,9 +53,10 @@ return [
     |--------------------------------------------------------------------------
     |
     | `store.connection` names the Redis connection in config/database.php that
-    | the sheets are written to and the meter is read from. It needs a prefix of
-    | an empty string and database 0, because the gateway reads every name
-    | exactly as the protocol writes it, and only from database 0. `copies.disk`
+    | the sheets are written to and the meter is read from. It needs a single
+    | Redis or Valkey server, never a cluster, a prefix of an empty string and
+    | database 0, because the gateway reads every name exactly as the protocol
+    | writes it, from one server and only from database 0. `copies.disk`
     | names the filesystem disk on the object storage that keeps a copy of every
     | signed sheet, which a gateway reads when it starts while the store is
     | unreachable.
@@ -94,9 +98,12 @@ return [
     | again at least once a day, so the lifetime bounds how long a gateway that
     | no longer receives new sheets keeps working with an old one. The protocol
     | allows at most 7 days, and a gateway refuses a sheet that claims more.
-    | Three days is the least: the gateways raise an alarm for a sheet that
-    | expires within 48 hours, and a sheet renewed after 20 hours still has 52
-    | of them left. A value below three or above seven keeps the default.
+    | Three days is the least: renewed after 20 hours, a sheet still has 52
+    | hours left, more than the 48 below which an alert on a gateway's
+    | `frontline_sheet_expires_in_seconds` or
+    | `frontline_key_sheets_expire_in_seconds` warns that it expires soon. A
+    | value below three or above seven keeps the default. A day counts 24
+    | hours, whatever time zone the application runs in.
     |
     */
     'sheets' => [
@@ -110,10 +117,13 @@ return [
     | Backend
     |--------------------------------------------------------------------------
     |
-    | The most requests the gateway forwards to this application at once, such
-    | as the number of workers of its PHP-FPM pool. The product sheet carries
-    | it to every gateway, which takes at most 100,000. A value below one or
-    | above that keeps the default.
+    | The most requests the gateways of the product forward to this
+    | application at once, all together: the workers of the PHP-FPM pool that
+    | serves the API. Each gateway applies its share, the number divided by
+    | the live gateways and never below 1. In observe mode a gateway forwards
+    | a request over it as well. The product sheet carries it to every
+    | gateway, which takes at most 100,000. A value below one or above that
+    | keeps the default.
     |
     */
     'backend' => [
@@ -128,7 +138,8 @@ return [
     |--------------------------------------------------------------------------
     |
     | How many days the counts the gateways report are kept. Counts of an older
-    | minute are pruned once a day. A value below one keeps the default.
+    | minute are pruned once a day. A value below one keeps the default. A
+    | day counts 24 hours, whatever time zone the application runs in.
     |
     */
     'meter' => [
@@ -146,8 +157,9 @@ return [
     | renewed after 20 hours even when nothing changed, so a sheet published
     | longer ago than `sheet_stale_after_minutes` missed its renewal. The meter
     | stream is read every minute, so a stream last read longer ago than
-    | `meter_stale_after_minutes`, or holding batches that much newer than the
-    | last one counted, has stopped. A value below one keeps the default.
+    | `meter_stale_after_minutes` has stopped, and one whose oldest batch not
+    | yet counted was added longer ago than that has fallen behind. A value
+    | below one keeps the default.
     |
     */
     'health' => [
@@ -215,8 +227,10 @@ return [
     | declaration from `->frontline(...)` on the route or its group, and from an
     | entry under `routes`, keyed by the route's name, which wins over both: that
     | is how a route a package registers is declared. A field neither sets takes
-    | the defaults under `declaration`. A route takes and answers JSON:API
-    | unless it declares other media types.
+    | its default: the limit class, the body limit and the timeout from
+    | `declaration`, the others a fixed value or one that follows from the
+    | route. A route takes and answers JSON:API unless it declares other media
+    | types.
     |
     | `ability_middleware` names the middleware whose parameters are the
     | ability a route asks a key for, such as `abilities:links:read`.
@@ -227,7 +241,7 @@ return [
     | relative to the base path, and `--check` compares the file with them.
     |
     */
-    'host' => EnvValue::matching(env('FRONTLINE_API_HOST'), '/\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\z/'),
+    'host' => EnvValue::matching(env('FRONTLINE_API_HOST'), ApiHost::FORM),
 
     'declaration' => [
         'limit_class' => EnvValue::matching(env('FRONTLINE_API_DECLARATION_LIMIT_CLASS'), '/\A[a-z][a-z0-9_]{0,31}\z/'),

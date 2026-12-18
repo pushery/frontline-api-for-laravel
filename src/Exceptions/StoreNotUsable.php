@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi\Exceptions;
 
+use InvalidArgumentException;
+use Pushery\FrontlineApi\Sheets\SheetSequence;
 use RuntimeException;
 
 /**
@@ -21,11 +23,46 @@ final class StoreNotUsable extends RuntimeException
     }
 
     /**
+     * The connection the configuration names for the store is not defined in config/database.php.
+     */
+    public static function undefinedConnection(string $connection): self
+    {
+        return new self('The Redis connection "'.$connection.'" that frontline-api.store.connection (FRONTLINE_API_STORE_CONNECTION) names is not defined under "redis" in config/database.php. Define it there, with "options.prefix" set to an empty string and "database" set to 0, or name a connection that is defined.');
+    }
+
+    /**
+     * The connection the configuration names for the store reaches more than one server, as a
+     * cluster or as a list of servers, and the gateways read the store from a single one.
+     */
+    public static function severalServers(string $connection): self
+    {
+        return new self('The Redis connection "'.$connection.'" that frontline-api.store.connection (FRONTLINE_API_STORE_CONNECTION) names reaches more than one server, as a cluster under "redis.clusters" or as a list of servers in config/database.php, and the gateways read the store from a single Redis or Valkey server. Define the connection under "redis" for that one server, with "options.prefix" set to an empty string and "database" set to 0.');
+    }
+
+    /**
+     * The disk the configuration names for the copies has no driver in config/filesystems.php, so
+     * no copy and therefore no sheet can go out.
+     */
+    public static function undefinedDisk(string $disk, InvalidArgumentException $previous): self
+    {
+        return new self('The disk "'.$disk.'" that frontline-api.copies.disk (FRONTLINE_API_COPIES_DISK) names has no driver in config/filesystems.php. Define it there, on the object storage the gateways read, or name a disk that is defined.', previous: $previous);
+    }
+
+    /**
      * The disk of the copies did not take a copy, so the sheet was not written to the store either.
      */
     public static function copyRefused(string $disk, string $path): self
     {
         return new self('The disk "'.$disk.'" did not take the copy '.$path.', so the sheet was not published. Check frontline-api.copies.disk (FRONTLINE_API_COPIES_DISK) and the rights on the object storage.');
+    }
+
+    /**
+     * The disk of the copies did not remove the copy of an expired sheet that withdrew its scope,
+     * so the record of the sheet stays and the next run removes the copy again.
+     */
+    public static function copyNotRemoved(string $disk, string $path): self
+    {
+        return new self('The disk "'.$disk.'" did not remove the copy '.$path.' of an expired sheet that withdrew its scope, so its record stays and the next run tries again. Until then, every gateway that starts counts the copy as expired. Check frontline-api.copies.disk (FRONTLINE_API_COPIES_DISK) and the right to delete on the object storage.');
     }
 
     /**
@@ -39,11 +76,13 @@ final class StoreNotUsable extends RuntimeException
 
     /**
      * The store already holds the sheet under this sequence or a higher one, so the counter in the
-     * database is behind the store, as after a restore from a backup.
+     * database is behind the store, as after a restore from a backup. The message asks for the
+     * counter a day past the highest sequence the gateways report, as {@see SequenceBelowGateways}
+     * does.
      */
     public static function holdsNewer(string $sheet, int $sequence): self
     {
-        return new self('The store already holds the sheet "'.$sheet.'" with the sequence '.$sequence.' or a higher one. Move the counter in frontline_sequences past the highest sequence the gateways report, then publish again.');
+        return new self('The store already holds the sheet "'.$sheet.'" with the sequence '.$sequence.' or a higher one. Move the counter in frontline_sequences to the highest sequence the gateways report plus a day in milliseconds, '.SheetSequence::RESTORE_MARGIN_MILLISECONDS.', then publish again.');
     }
 
     /**
@@ -60,7 +99,17 @@ final class StoreNotUsable extends RuntimeException
      */
     public static function otherDatabase(string $connection, string $database): self
     {
-        return new self('The Redis connection "'.$connection.'" selects the database '.$database.', and the gateway reads only database 0 of its store. Set "database" of that connection to 0 in config/database.php, and leave the database out of the path and the query of its "url": products that share a store are kept apart by the start of every name, never by the number of a database.');
+        return new self('The Redis connection "'.$connection.'" selects the database '.$database.', and the gateway reads only database 0 of its store. Set "database" of that connection to 0 in config/database.php, and name no other database in the path or the query of its "url" or in the "options" of that connection or of all connections: products that share a store are kept apart by the start of every name, never by the number of a database.');
+    }
+
+    /**
+     * The connection connects persistently and names no database. Neither client selects a database
+     * then, and a persistent connection can take over a socket that another connection to the same
+     * server left on another database.
+     */
+    public static function persistentWithoutDatabase(string $connection): self
+    {
+        return new self('The Redis connection "'.$connection.'" connects persistently and names no database, so it can stay on the database another connection to the same server selected, and the gateway reads only database 0 of its store. Set "database" of that connection to 0 in config/database.php, or connect it without "persistent".');
     }
 
     /**
@@ -93,12 +142,49 @@ final class StoreNotUsable extends RuntimeException
      */
     public static function answered(string $connection, mixed $answer): self
     {
-        $shown = match (true) {
+        return new self('The Redis connection "'.$connection.'" answered the publication with '.self::shown($answer).', where it answers 1 for a sheet it wrote and 0 for one it refused.');
+    }
+
+    /**
+     * A command that writes or removes a value was answered with something other than its answer for
+     * success, such as an error the client hands back as a value: Predis does so while its option
+     * `exceptions` is off, and PhpRedis answers some errors, among them `WRONGTYPE`, with false.
+     *
+     * @param  string  $command  the command as Redis names it: SET, DEL or HDEL
+     * @param  mixed  $answer  what the Redis client returned, which depends on the client and its options
+     */
+    public static function commandFailed(string $connection, string $command, mixed $answer): self
+    {
+        $success = match ($command) {
+            'SET' => 'OK',
+            default => 'the number of names it removed',
+        };
+
+        return new self('The Redis connection "'.$connection.'" answered '.$command.' with '.self::shown($answer).', where it answers '.$success.'.');
+    }
+
+    /**
+     * The report of a gateway the store names was read and the answer was neither the report nor the
+     * client's answer for a missing one, such as an error the client hands back as a value.
+     *
+     * @param  mixed  $answer  what the Redis client returned, which depends on the client and its options
+     */
+    public static function reportUnreadable(string $connection, string $gateway, mixed $answer): self
+    {
+        return new self('The Redis connection "'.$connection.'" answered the reading of the report of the gateway "'.$gateway.'" with '.self::shown($answer).', where it answers the report as text, or nothing for a gateway without one.');
+    }
+
+    /**
+     * The type of an answer, with the answer itself where it is true, false, a number or a text.
+     *
+     * @param  mixed  $answer  what the Redis client returned, which depends on the client and its options
+     */
+    private static function shown(mixed $answer): string
+    {
+        return get_debug_type($answer).match (true) {
             is_bool($answer) => $answer ? ' true' : ' false',
             is_scalar($answer) => ' "'.$answer.'"',
             default => '',
         };
-
-        return new self('The Redis connection "'.$connection.'" answered the publication with '.get_debug_type($answer).$shown.', where it answers 1 for a sheet it wrote and 0 for one it refused.');
     }
 }

@@ -32,7 +32,7 @@ use Pushery\FrontlineApi\Routing\RouteDeclarations;
  * written from, so the two cannot disagree.
  *
  * A checked route requires the `bearer` scheme, whose `bearerFormat` is `frontline-key/1`, with its
- * ability as the role, or with no role where every valid key may call it, and names its limit class;
+ * ability as the role, or with no role where it needs no ability, and names its limit class;
  * a route the gateway lets through without a key requires no scheme and names its guard limit. A
  * stealth route, which the gateway hides from every caller without its ability, is left out of the
  * document by HideStealthRoutes, which this transformer adds to the configuration it runs under, and
@@ -49,7 +49,9 @@ use Pushery\FrontlineApi\Routing\RouteDeclarations;
  * the gateway's errors, whose schema is FrontlineErrorDocument: every operation 429, one that
  * answers in JSON:API 406, a checked one 401 and 403, and one that takes a body 413 and 415. A
  * status the operation describes itself keeps the application's description, and so does a response
- * or schema the document defines under the same name.
+ * or schema the document defines under the same name. The one exception is the 429 of a route behind
+ * `throttle:frontline`, whose limits repeat the gateway's: the operation refers to the gateway's 429
+ * there in place of one the document read from that throttle.
  *
  * Attach it with `Scramble::configure()->withOperationTransformers(RouteDeclarationTransformer::class)`.
  * Routes on other hosts are left as Scramble describes them, and so is a route on the API host
@@ -107,7 +109,8 @@ final readonly class RouteDeclarationTransformer implements OperationTransformer
             return;
         }
 
-        $entry = $this->declarations->declarationOf($routeInfo->route)->entry;
+        $declaration = $this->declarations->declarationOf($routeInfo->route);
+        $entry = $declaration->entry;
 
         if ($entry['stealth']) {
             $this->hide($operation);
@@ -143,6 +146,7 @@ final readonly class RouteDeclarationTransformer implements OperationTransformer
             $entry['behavior'] === Behavior::Checked->value,
             $entry['max_body_bytes'] > 0,
             in_array(self::JSON_API, $entry['media_types']['response'], true),
+            $declaration->secondLine,
         );
     }
 
@@ -190,9 +194,11 @@ final readonly class RouteDeclarationTransformer implements OperationTransformer
      * itself. Any request can reach a limit; a route that answers in JSON:API also refuses an `Accept`
      * header that JSON:API 1.1 does not let it answer, a checked route a request without a valid key
      * and a key it does not let call, and a route that takes a body one too large or of a media type it
-     * does not take.
+     * does not take. The limits behind the throttle of the second line repeat the gateway's, so on such
+     * a route a 429 the operation describes, which a document reads from that throttle, gives way to
+     * the gateway's.
      */
-    private function addRefusals(Operation $operation, bool $checked, bool $takesBody, bool $answersJsonApi): void
+    private function addRefusals(Operation $operation, bool $checked, bool $takesBody, bool $answersJsonApi, bool $secondLine): void
     {
         foreach (self::REFUSALS as $status => [$name, $code, $description]) {
             $meets = match ($status) {
@@ -202,6 +208,10 @@ final readonly class RouteDeclarationTransformer implements OperationTransformer
                 default => true,
             };
 
+            if ($status === 429 && $secondLine) {
+                $this->forget($operation, $status);
+            }
+
             if ($meets && ! $this->describes($operation, $status)) {
                 $operation->addResponse($this->refusal($status, $name, "{$description} The error's `code` is `{$code}`."));
             }
@@ -210,26 +220,40 @@ final readonly class RouteDeclarationTransformer implements OperationTransformer
 
     /**
      * Whether the operation describes the status itself, with a response or a reference to one of the
-     * document's. A reference that leads to nothing the document holds describes nothing, as Scramble
-     * writes no response for it.
+     * document's.
      */
     private function describes(Operation $operation, int $status): bool
     {
-        foreach ($operation->responses ?? [] as $response) {
-            if ($response instanceof Reference) {
-                try {
-                    $response = $response->resolve();
-                } catch (OpenApiReferenceTargetNotFoundException|LogicException) {
-                    continue;
-                }
-            }
+        return array_any($operation->responses ?? [], fn (Response|Reference $response): bool => $this->answers($response, $status));
+    }
 
-            if ($response instanceof Response && (string) $response->code === (string) $status) {
-                return true;
+    /**
+     * Takes every response out of the operation that describes the status, and keeps the others in
+     * their order.
+     */
+    private function forget(Operation $operation, int $status): void
+    {
+        $operation->responses = array_values(array_filter(
+            $operation->responses ?? [],
+            fn (Response|Reference $response): bool => ! $this->answers($response, $status),
+        ));
+    }
+
+    /**
+     * Whether a response, or the response a reference leads to, answers with the status. A reference
+     * that leads to nothing the document holds answers nothing, as Scramble writes no response for it.
+     */
+    private function answers(Response|Reference $response, int $status): bool
+    {
+        if ($response instanceof Reference) {
+            try {
+                $response = $response->resolve();
+            } catch (OpenApiReferenceTargetNotFoundException|LogicException) {
+                return false;
             }
         }
 
-        return false;
+        return $response instanceof Response && (string) $response->code === (string) $status;
     }
 
     /**

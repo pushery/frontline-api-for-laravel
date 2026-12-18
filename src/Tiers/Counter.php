@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi\Tiers;
 
+use Pushery\FrontlineApi\Exceptions\InvalidSheetValue;
 use Pushery\FrontlineApi\Support\SheetValue;
 
 /**
@@ -31,6 +32,9 @@ final readonly class Counter
      */
     public int $concurrency;
 
+    /**
+     * @throws InvalidSheetValue when a number lies outside 1 to 2^53 - 1, or 0 to 2^53 - 1 for the writes per minute
+     */
     public function __construct(int $perMinute, int $perSecond, int $writesPerMinute, int $concurrency)
     {
         $this->perMinute = SheetValue::between('counter per_minute', $perMinute, 1, SheetValue::LARGEST_INTEGER);

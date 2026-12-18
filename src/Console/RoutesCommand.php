@@ -18,14 +18,21 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
  * The list holds each route's entry of the product sheet, in the order Laravel matches the routes,
  * so a change to a route or its declaration shows as a change of the file in a pull request. It
  * leaves out the rest of the product sheet, such as the product, the environment and the tiers, and
- * whether an operator blocked a route. A field a route does not declare stands at its default under
- * `frontline-api.declaration`, as the configuration of the run sets it, so the list is written and
- * checked under the same configuration. While RouteDeclarations::problems() names a problem, the
- * command prints it, writes nothing and fails.
+ * whether an operator blocked a route. A field a route does not declare stands at its default, and
+ * the limit class, the body limit and the timeout take theirs from `frontline-api.declaration` as
+ * the configuration of the run sets it, so the list is written and checked under the same
+ * configuration. While RouteDeclarations::problems() names a problem, the command prints it, writes
+ * nothing and fails.
  */
 #[AsCommand(name: 'frontline:routes')]
 final class RoutesCommand extends Command
 {
+    /**
+     * The route list where `frontline-api.routes_file` names none, relative to the application's
+     * base path, the default of the shipped config file.
+     */
+    private const string DEFAULT_ROUTES_FILE = 'resources/api/frontline-routes.json';
+
     /**
      * @var string
      */
@@ -88,7 +95,7 @@ final class RoutesCommand extends Command
     private function path(Repository $config): string
     {
         $file = $config->get('frontline-api.routes_file');
-        $file = is_string($file) && $file !== '' ? $file : 'resources/api/frontline-routes.json';
+        $file = is_string($file) && $file !== '' ? $file : self::DEFAULT_ROUTES_FILE;
 
         return str_starts_with($file, '/') ? $file : $this->laravel->basePath($file);
     }

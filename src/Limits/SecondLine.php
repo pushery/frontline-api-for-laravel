@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\RateLimiter;
 use Pushery\FrontlineApi\Contracts\TierSource;
 use Pushery\FrontlineApi\Exceptions\InvalidRouteDeclaration;
+use Pushery\FrontlineApi\Exceptions\SourceNotRegistered;
 use Pushery\FrontlineApi\Http\GatewayRequest;
 use Pushery\FrontlineApi\Keys\Key;
 use Pushery\FrontlineApi\Routing\OperationHeader;
@@ -54,7 +55,8 @@ use Pushery\FrontlineApi\Tiers\Counter;
  *
  * A refusal names the wait until its window ends, the calendar minute or second, as the
  * gateway's does. Where a limit per second and one per minute refuse the same request, it names
- * the second's, since the limits per second come first (below).
+ * the second's, since the limits per second come first (below), while the gateway names the
+ * minute's, the longer wait.
  *
  * Each number grows by the margin, 10 percent by default and rounded up, against the clocks of the
  * gateway and of the application not agreeing to the second, and a limit per second counts twice its
@@ -90,6 +92,11 @@ final class SecondLine
     /**
      * The limits the request counts against, or no limit where nothing counts it, or the gateway's
      * refusal of a request on a route with operations that names none the limits could rely on.
+     * A route whose declaration cannot be read counts against nothing, so that a mistake in the
+     * configuration leaves the route open rather than refusing every request:
+     * `php artisan frontline:routes --check` names that declaration, and the product sheet does not
+     * go out while it stands. The same holds for every request while no tier source is registered,
+     * which the route check names as well.
      *
      * @param  Closure(Request): (string|null)  $tierOf
      * @param  (Closure(Request): (Key|null))|null  $keyOf
@@ -262,7 +269,8 @@ final class SecondLine
     }
 
     /**
-     * The limits the tier of the given name holds for the limit class, read from the tier source now.
+     * The limits the tier of the given name holds for the limit class, read from the tier source
+     * now, or none while no tier source is registered.
      */
     private static function classLimits(?string $tier, ?string $class): ?ClassLimits
     {
@@ -270,7 +278,13 @@ final class SecondLine
             return null;
         }
 
-        foreach (Container::getInstance()->make(TierSource::class)->tiers() as $candidate) {
+        try {
+            $source = Container::getInstance()->make(TierSource::class);
+        } catch (SourceNotRegistered) {
+            return null;
+        }
+
+        foreach ($source->tiers() as $candidate) {
             if ($candidate->name !== $tier) {
                 continue;
             }

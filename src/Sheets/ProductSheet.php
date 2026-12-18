@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Pushery\FrontlineApi\Sheets;
 
 use Pushery\FrontlineApi\Exceptions\InvalidSheetValue;
+use Pushery\FrontlineApi\Support\Protocol;
 use Pushery\FrontlineApi\Support\SheetJson;
 use stdClass;
 
@@ -38,7 +39,7 @@ final class ProductSheet
         }
 
         return SheetJson::encode([
-            'protocol' => 1,
+            'protocol' => Protocol::VERSION,
             'kind' => 'product_sheet',
             'product' => $header->product,
             'environment' => $header->environment,

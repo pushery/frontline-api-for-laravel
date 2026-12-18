@@ -21,8 +21,9 @@ use Pushery\FrontlineApi\Keys\KeyScope;
 interface KeySource
 {
     /**
-     * The scopes the application keeps its keys in: the product scope alone, or one tenant scope
-     * per tenant part its keys carry.
+     * The scopes the application keeps its keys in. A gateway looks a key up only in the sheet of
+     * the key's tenant part, so a key without a tenant part belongs in the product scope and a key
+     * with one in the tenant scope of that part. A source whose keys are of both kinds names both.
      *
      * @return iterable<KeyScope>
      */

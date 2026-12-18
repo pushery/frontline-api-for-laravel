@@ -51,8 +51,8 @@ final readonly class SheetHeader
 
     public function __construct(string $product, string $environment, int $sequence, DateTimeInterface $issuedAt, DateTimeInterface $expiresAt)
     {
-        $this->product = SheetValue::matching('sheet product', $product, '/\A[a-z]{2,10}\z/', '2 to 10 letters a-z');
-        $this->environment = SheetValue::matching('sheet environment', $environment, '/\A(?:live|test)\z/', '"live" or "test"');
+        $this->product = SheetValue::matching('sheet product', $product, SheetStore::PRODUCT, '2 to 10 letters a-z');
+        $this->environment = SheetValue::matching('sheet environment', $environment, SheetStore::ENVIRONMENT, '"live" or "test"');
         $this->sequence = SheetValue::between('sheet sequence', $sequence, 1, SheetValue::LARGEST_INTEGER);
         $this->issuedAt = SheetValue::time('sheet issued_at', $issuedAt);
         $this->expiresAt = SheetValue::time('sheet expires_at', $expiresAt);

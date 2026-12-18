@@ -22,7 +22,9 @@ use SensitiveParameter;
  * The signature is made by the same code the check verifies with. Every header the test does not
  * name gets the value the gateway would send: a fresh request id, the current time, a documentation
  * address as the client, the route Laravel matches for the method and URL, and the URL's host as
- * the public name.
+ * the public name. Where the test names a public name, the route is the one Laravel matches on that
+ * name and with the public scheme, as the gateway's trust has it match a request sent to another
+ * name of the application.
  */
 final class GatewayHeaders
 {
@@ -33,7 +35,7 @@ final class GatewayHeaders
      * one header changed after signing.
      *
      * @param  string  $url  the full URL the test sends the request to, with the host of the API
-     * @param  string|null  $route  the name of the route the gateway checked; by default the route Laravel matches, and an empty name for a request the gateway sends without one, as in observe mode
+     * @param  string|null  $route  the name of the route the gateway checked; by default the route Laravel matches, on the public name and with the public scheme where the test names a public name, and an empty name for a request the gateway sends without one, as in observe mode
      * @param  string|null  $clientAddress  the client's address; null for the gateway's own health probe
      * @return array<string, string>
      */
@@ -58,16 +60,17 @@ final class GatewayHeaders
         }
 
         $host = strtolower($parts['host']).(isset($parts['port']) ? ':'.$parts['port'] : '');
+        $target = ($parts['path'] ?? '/').(isset($parts['query']) ? '?'.$parts['query'] : '');
         $method = strtoupper($method);
 
         $signed = new SignedRequest(
             requestId: $requestId ?? Str::uuid7()->toString(),
             method: $method,
             host: $host,
-            target: ($parts['path'] ?? '/').(isset($parts['query']) ? '?'.$parts['query'] : ''),
+            target: $target,
             keyId: $keyId,
             tenant: $tenant,
-            route: $route ?? self::matchedRoute($method, $url),
+            route: $route ?? self::matchedRoute($method, $publicHost === null ? $url : $publicProto.'://'.$publicHost.$target),
             forwardedFor: $clientAddress,
             forwardedHost: $publicHost ?? $host,
             forwardedProto: $publicProto,
@@ -81,7 +84,7 @@ final class GatewayHeaders
             'X-Forwarded-For' => $signed->forwardedFor,
             'X-Forwarded-Host' => $signed->forwardedHost,
             'X-Forwarded-Proto' => $signed->forwardedProto,
-            'Frontline-Signature' => GatewaySignature::header($time ?? Date::now()->getTimestamp(), $signed, $secret, $previousSecret),
+            GatewaySignature::HEADER => GatewaySignature::header($time ?? Date::now()->getTimestamp(), $signed, $secret, $previousSecret),
         ];
 
         $sent = [];

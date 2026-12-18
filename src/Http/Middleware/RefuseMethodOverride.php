@@ -7,6 +7,7 @@ namespace Pushery\FrontlineApi\Http\Middleware;
 use Closure;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Http\Request;
+use Pushery\FrontlineApi\Routing\ApiHost;
 use UnexpectedValueException;
 
 /**
@@ -32,9 +33,7 @@ final readonly class RefuseMethodOverride
      */
     public function handle(Request $request, Closure $next): mixed
     {
-        $host = $this->config->get('frontline-api.host');
-
-        if (is_string($host) && $host !== '' && $request->getHost() === $host && $this->overridden($request)) {
+        if ($request->getHost() === ApiHost::in($this->config) && $this->overridden($request)) {
             // The exception and the message the router throws for a path no route matches.
             abort(404, sprintf('The route %s could not be found.', $request->path()));
         }

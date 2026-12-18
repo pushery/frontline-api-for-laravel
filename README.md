@@ -6,6 +6,9 @@
 
 # Frontline API for Laravel
 
+> [!WARNING]
+> **Not ready for public use.** This package needs a Frontline API gateway in front of the API host, and the gateway is not yet publicly available.
+
 [![Latest Version](https://img.shields.io/packagist/v/pushery/frontline-api-for-laravel.svg)](https://packagist.org/packages/pushery/frontline-api-for-laravel)
 [![PHP Version](https://img.shields.io/packagist/dependency-v/pushery/frontline-api-for-laravel/php.svg)](https://packagist.org/packages/pushery/frontline-api-for-laravel)
 [![Laravel Versions](https://badge.laravel.cloud/badge/pushery/frontline-api-for-laravel?style=flat)](https://packagist.org/packages/pushery/frontline-api-for-laravel)
@@ -71,12 +74,15 @@ php artisan vendor:publish --tag=frontline-api-migrations
 php artisan migrate
 ```
 
-Without that call both copies stay registered, and with Laravel's default configuration the
-published one runs under a new name and fails on a table that already exists. The same goes
-for `--tag=frontline-api`, which publishes every resource at once, the migrations included.
+Without that call both copies stay registered. With Laravel's default configuration the
+published one runs under a new name after the package's own file has created the table, finds
+the table and leaves it as it is, so a change you make in the copy never reaches the table. The
+same goes for `--tag=frontline-api`, which publishes every resource at once, the migrations
+included.
 
 `tablesExist: true` tells the package that your application migrates its tables, so its schedule
-stays: the sheets and the heartbeat go out every minute, and the meter is counted and pruned.
+stays: every minute the heartbeat and each sheet that changed go out and the meter is counted, and
+once a day the counts older than the retention are pruned.
 `ignoreMigrations()` alone declines the tables and takes all of that off the schedule.
 
 Publish the migrations once. The release notes name each migration a later release adds: copy
@@ -87,15 +93,6 @@ new date, and `migrate` runs each copy as a new migration over the tables the or
 created. If `php artisan migrate` has already run them from the package, copy the files from
 that directory under their own names instead of publishing them: the `migrations` table knows
 them by those names, so `migrate` leaves them alone.
-
-To change the package's translations, publish them and edit the copies:
-
-```bash
-php artisan vendor:publish --tag=frontline-api-lang
-```
-
-The translations land in `lang/vendor/frontline-api`, where Laravel reads them before the
-package's own.
 
 ## Usage
 
@@ -139,10 +136,31 @@ Route::domain('api.example.com')
     ->group(base_path('routes/api.php'));
 ```
 
-Run the scheduler and a queue worker: the package publishes every sheet each minute and counts what
-the gateways report, and `php artisan frontline:status` shows the state of both. The
-[documentation](https://docs.pushery.com/frontline-api-for-laravel/) covers the key and tier
+Run the scheduler and a queue worker: every minute the package publishes each sheet that changed
+and counts what the gateways report, and `php artisan frontline:status` shows the state of both.
+The [documentation](https://docs.pushery.com/frontline-api-for-laravel/) covers the key and tier
 sources, the route declaration, the commands, the health checks and changing the signing key.
+
+### Commands
+
+- `php artisan frontline:publish` publishes the product sheet and the key sheets at once and says
+  what went out; run it as a step of each deployment. `--product` publishes the product sheet only,
+  `--keys` the key sheets only, `--scope=<tenant>` the key sheet of one tenant's scope, and
+  `--scope=product` the key sheet of the product scope, which holds the keys without a tenant part.
+  Add `--product` to `--scope`, and the product sheet goes out first. `--force` publishes a sheet
+  the store holds unchanged again, under a new sequence, and with the key sheets also each one that
+  withdraws a scope.
+- `php artisan frontline:status` shows the sheets, the gateways and the meter, judged by the health
+  checks, and fails when a check fails. `--json` prints the same as one JSON object, with the reason
+  of every refusal and of the last discarded entry.
+- `php artisan frontline:routes` writes the routes of the API host to the route list. With
+  `--check` it writes nothing and fails while the list and the routes differ.
+- `php artisan frontline:signing-key <label>` makes the key the sheets are signed with. `--next`
+  makes the next key of a change and prints its steps, and `--show` prints the public keys every
+  gateway holds for the keys your application signs with, and makes no key.
+- `php artisan frontline:block <route> --reason="..."` blocks a route on the API host without a
+  deployment. The reason is required, 1 to 255 characters, and kept with the block.
+  `php artisan frontline:unblock <route>` lifts it. Both publish the product sheet at once.
 
 ## Testing
 

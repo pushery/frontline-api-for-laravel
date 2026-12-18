@@ -52,7 +52,10 @@ final class SigningKeys
         $label = $config->get('frontline-api.signing.'.$setting.'_id');
         $secret = base64_decode($encoded, true);
 
-        if (! is_string($label) || $label === '' || $secret === false || $secret === '') {
+        // A label of another form is refused like a missing one, and so without being quoted: a
+        // hand-written configuration may name the key itself in its place. The shipped one reads the
+        // variable through the same pattern and hands no such value on.
+        if (! is_string($label) || preg_match(SigningKey::LABEL, $label) !== 1 || $secret === false || $secret === '') {
             throw new RuntimeException('frontline-api.signing.'.$setting.' ('.$variable.') is not the base64 of an Ed25519 secret key labeled in frontline-api.signing.'.$setting.'_id ('.$variable.'_ID).');
         }
 

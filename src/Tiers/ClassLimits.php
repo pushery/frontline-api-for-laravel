@@ -23,6 +23,8 @@ final readonly class ClassLimits
      * @param  string  $class  a lower-case letter followed by up to 31 characters of a-z, 0-9 and `_`
      * @param  Counter|null  $key  the counter for each key, or null to count keys not at all
      * @param  Counter|null  $tenant  the counter for each tenant, or null to count tenants not at all
+     *
+     * @throws InvalidSheetValue when the name is of another form or the class counts neither keys nor tenants
      */
     public function __construct(string $class, public ?Counter $key, public ?Counter $tenant = null)
     {

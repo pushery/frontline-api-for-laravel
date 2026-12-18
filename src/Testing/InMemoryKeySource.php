@@ -31,6 +31,8 @@ final readonly class InMemoryKeySource implements KeySource
 
     /**
      * A copy that also holds the keys of one scope.
+     *
+     * @throws InvalidSheetValue when the source holds the scope already
      */
     public function with(KeyScope $scope, Key ...$keys): self
     {

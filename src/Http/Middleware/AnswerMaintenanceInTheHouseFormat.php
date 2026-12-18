@@ -14,6 +14,8 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Str;
 use Pushery\FrontlineApi\Http\GatewayCheck;
+use Pushery\FrontlineApi\Http\SignedRequest;
+use Pushery\FrontlineApi\Routing\ApiHost;
 use Pushery\FrontlineApi\Support\SheetJson;
 use TypeError;
 
@@ -76,8 +78,8 @@ final readonly class AnswerMaintenanceInTheHouseFormat
             return $response;
         }
 
-        $sent = $request->headers->get('Frontline-Request-Id');
-        $requestId = is_string($sent) && preg_match(self::REQUEST_ID, $sent) === 1 ? $sent : Str::uuid7()->toString();
+        $sent = SignedRequest::of($request)->requestId;
+        $requestId = preg_match(self::REQUEST_ID, $sent) === 1 ? $sent : Str::uuid7()->toString();
 
         return new Response(SheetJson::encode(['errors' => [[
             'status' => '503',
@@ -104,11 +106,9 @@ final readonly class AnswerMaintenanceInTheHouseFormat
      */
     private function answeredByMaintenance(Request $request, mixed $response): ?array
     {
-        $host = $this->config->get('frontline-api.host');
-
         if ((! $response instanceof Response && ! $response instanceof JsonResponse && ! $response instanceof RedirectResponse)
             || $request->route() !== null
-            || ! is_string($host) || $host === '' || $request->getHost() !== $host
+            || $request->getHost() !== ApiHost::in($this->config)
             || ! $this->app->isDownForMaintenance()) {
             return null;
         }

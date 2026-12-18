@@ -5,10 +5,14 @@ description: >
   application.
 license: MIT
 metadata:
-  author: pushery
+  author: "PUSHERY"
 ---
 
 # Frontline API for Laravel
+
+> [!WARNING]
+> **Not ready for public use.** This package needs a Frontline API gateway in
+> front of the API host, and the gateway is not yet publicly available.
 
 Use this skill when a Laravel application installs or integrates the
 `pushery/frontline-api-for-laravel` package. The full reference is at
@@ -43,7 +47,6 @@ The other publish tags:
 
 | Tag | Publishes |
 |---|---|
-| `frontline-api-lang` | the translations, to override them in the application |
 | `frontline-api-migrations` | the migrations, in the steps below |
 | `frontline-api` | every group at once, the migrations included |
 
@@ -61,22 +64,25 @@ php artisan migrate
 
 Publish them only after that call, through this tag or through the `frontline-api` tag, which
 publishes the migrations with every other group. Without the call, the name `vendor:publish` gave
-a copy decides what `migrate` does with it. A copy named with the current date runs beside the
-package's own file and fails on a table that already exists. A copy that kept the package's file
-name is the same migration as that file, and `migrate` runs it once.
+a copy decides what `migrate` does with it. A copy named with the current date runs after the
+package's own file has created the table, finds the table and leaves it as it is, so a change made
+in the copy never reaches the table. A copy that kept the package's file name is the same migration
+as that file, and `migrate` runs it once.
 
-`tablesExist: true` keeps the package's schedule, which publishes the sheets and the heartbeat
-every minute and counts and prunes the meter from these tables. `ignoreMigrations()` alone
-declines the tables and takes all of that off the schedule.
+`tablesExist: true` keeps the package's schedule, which every minute sends the heartbeat,
+publishes the sheets that changed and counts the meter into these tables, and once a day prunes
+the counts older than the retention and the keys proven last before then.
+`ignoreMigrations()` alone declines the tables and takes all of that off the schedule.
 
 Publish the migrations once. For a migration a later release adds, which its release notes name,
 copy that one file from `vendor/pushery/frontline-api-for-laravel/database/migrations` into
 `database/migrations` under a name like the copies already there: renamed to start with the
 current date where they carry the date they were published on, under its own name where they
 kept theirs. Then run `php artisan migrate`. Publishing the tag again writes a second copy of each
-migration it names with the current date, and `migrate` fails on the tables the first copies
-created. Where the migrations have already run from the package, copy the files under their own
-names instead of publishing them, so the `migrations` table recognizes them as run.
+migration it names with the current date, and `migrate` runs each one: it finds its table and
+leaves it as it is, so a change made in a second copy never reaches the table. Where the
+migrations have already run from the package, copy the files under their own names instead of
+publishing them, so the `migrations` table recognizes them as run.
 
 ### 3. Apply the package
 
@@ -110,18 +116,36 @@ public half it prints:
 php artisan frontline:signing-key 2026-11
 ```
 
-The store is Redis 6.2 or later, or Valkey. Add a Redis connection named `frontline` to
-`config/database.php` with an empty `options.prefix` and `database` 0: the gateways read every name
-exactly as the package writes it, and only from database 0. Add a disk named `frontline` to
-`config/filesystems.php` on the bucket the gateways read while the store is down, with no `root`
-and no `prefix`: the gateways read the copies from the top of the bucket. Implement
+To change the key later, `php artisan frontline:signing-key 2027-05 --next` makes the next key and
+prints the steps of the change. `php artisan frontline:signing-key --show` prints the public keys
+every gateway holds for the keys the application signs with, and makes no key.
+
+The store is Redis 6.2 or later, or Valkey, on a single server. Add a Redis connection named
+`frontline` to `config/database.php` for that server, with an empty `options.prefix` and `database`
+0: the gateways read every name exactly as the package writes it, from that one server and only
+from database 0. Keep the `maxmemory-policy` of the store's server on `noeviction`, the default of
+Redis and Valkey: the package writes the sheets, their index and the heartbeat without an expiry and
+reads the gateways' reports, which carry one, so any other policy can drop a name the gateways or
+the package still need. Add a disk named
+`frontline` to `config/filesystems.php` on the bucket a gateway reads when it starts, so that one
+starting while the store is down still has the sheets, with no `root` and no `prefix`: the gateways
+read the copies from the top of the bucket. Give it the right to delete as well as to write: once a
+sheet that withdrew a scope has expired, the package deletes its copy. A running gateway reads no
+copy, so while the store is down no new sheet, a revocation included, reaches it. Implement
 `Pushery\FrontlineApi\Contracts\KeySource` and `Pushery\FrontlineApi\Contracts\TierSource`, and name
 the two classes under `sources` in `config/frontline-api.php`.
 
 Issue the keys with `Pushery\FrontlineApi\Keys\HouseKey::issue()`, show the key once, and store only
-its `id`, `fingerprint` and `tenant`. Where the application checks a key itself, read it with
+its `id`, `fingerprint` and `tenant`. A gateway looks a key up only in the sheet of its tenant part,
+so the key source keeps a key without a tenant part in `KeyScope::product()` and a key with one in
+the `KeyScope::tenant()` of that part. Where the application checks a key itself, read it with
 `HouseKey::bearerFrom($request)` and `HouseKey::read()`, never with Laravel's `bearerToken()`, which
 takes headers the gateway refuses.
+
+To give a key the abilities the routes ask for, read them with
+`\Pushery\FrontlineApi\Routing\RouteAbilities::required()`, from the same declarations as the
+product sheet, never from the route list `frontline:routes` writes. `withStealth: true` adds the
+abilities of the routes declared with `stealth: true`.
 
 Put the gateway's check and Laravel's own limits on the routes of the API host, and declare them:
 
@@ -137,8 +161,9 @@ Route::domain('api.example.com')
 
 A checked route asks a key for one ability, through Sanctum's `CheckAbilities` or
 `CheckForAnyAbility` or a middleware named in `frontline-api.ability_middleware`, or declares
-`anyAbility: true` when every valid key may call it. Hold every route of the API host to what the
-gateway takes, and to the check of its signature running first, with one test:
+`anyAbility: true` when it needs none, which leaves a key's own rules in force. Hold every route of
+the API host to what the gateway takes, and to the check of its signature running first, with one
+test:
 
 ```php
 use Pushery\FrontlineApi\Testing\RouteDeclarationCheck;
@@ -147,6 +172,14 @@ it('declares every route on the API host', function () {
     expect(RouteDeclarationCheck::problems())->toBe([]);
 });
 ```
+
+A route declared with `cache: true` lets a gateway that keeps responses keep one for the callers of
+a tenant. The response says for how long in the `Frontline-Cache` header, as
+`new CachePermission(maxAge: 60)->toHeader()` writes it, and the package removes the header from
+every response the gateway must not act on. `CachePermission::fromHeaderLines()` reads the lines of
+a response the same way and returns the permission, or a `CacheRefusal` that names why it grants
+none, such as `BadVary` or `RepeatedHeader`. `CachePermission::fromHeader()` reads a single value
+the same way.
 
 A route behind which one path serves many operations, such as an MCP server, names the header
 the operation travels in and the operations the gateway counts and limits apart, each with a limit
@@ -173,9 +206,9 @@ Route::domain('api.example.com')->middleware(VerifyFrontlineSignature::class)->g
 ```
 
 The two routes beside the server take no other middleware of the route, so the check of the
-signature goes on the group around the server. A server in `routes/ai.php` belongs in the same
-group there: on another host or on none, the check does not read it, and the product sheet does
-not carry it.
+signature goes on the group around the server. A server in `routes/ai.php` belongs in the same group
+there: on another host or on none, the product sheet does not carry it, and the check names it only
+if it runs `VerifyFrontlineSignature`.
 
 `throttle:frontline` counts with the numbers of the caller's tier, in the cache store of Laravel's
 rate limiter, which may be any store: it keeps two windows of each limit per caller there. Register
@@ -210,7 +243,8 @@ tags and schemas only that route brought in, and the gateway's health probe, und
 takes them out. A checked route requires the `bearer` scheme, whose `bearerFormat` is
 `frontline-key/1`. Each operation also names the refusals of the gateway it can meet, `401`, `403`,
 `406`, `413`, `415` and `429` as its route declares, as responses whose schema is
-`FrontlineErrorDocument`, the gateway's error document.
+`FrontlineErrorDocument`, the gateway's error document. A route behind `throttle:frontline` names the
+gateway's `429` even where the document read one of its own from that throttle.
 
 Write the route list the gateway reads, and check it in CI:
 
@@ -219,14 +253,69 @@ php artisan frontline:routes
 php artisan frontline:routes --check
 ```
 
-Run the scheduler and a queue worker. Every minute the package publishes each sheet that changed,
-renews the others, sends its heartbeat and counts the meter stream. In each deployment, publish at
-once and check the result:
+Run the scheduler and a queue worker with a timeout of at least 60 seconds per job, the default of
+`queue:work`. Every minute the package publishes each sheet that changed, sends its heartbeat and
+counts the meter stream; a sheet that has not changed goes out again once it is 20 hours old,
+unless it withdraws a scope. Its tasks carry the names
+`frontline-api: publish every sheet`, `frontline-api: count the meter` and
+`frontline-api: prune the meter counts`, in the schedule list and, where the application runs
+`spatie/laravel-schedule-monitor`, in the monitor. In each deployment, publish at once and check
+the result:
 
 ```bash
 php artisan frontline:publish
 php artisan frontline:status
 ```
+
+`frontline:publish` takes `--product` for the product sheet only, `--keys` for the key sheets only,
+`--scope=<tenant>` for the key sheet of one tenant's scope or `--scope=product` for that of
+`KeyScope::product()`, and `--force` to publish a sheet the store holds unchanged again, under a
+new sequence, and with the key sheets also each one that withdraws a scope, which a change of the
+signing key needs. Add `--product` to `--scope`, and the product sheet goes out first.
+`frontline:status` fails when a health check fails, so its
+step in the deployment fails with it, and `--json` prints the same as one JSON object, with the
+reason of every refusal and of the last discarded entry.
+
+When the application deletes a tenant, its key source stops naming the scope and the package
+withdraws the key sheet. Forget the tenant's meter counts, and the keys the meter recorded as
+authenticated under it, in portions, 1,000 rows per call by default:
+
+```php
+use Pushery\FrontlineApi\Keys\KeyScope;
+use Pushery\FrontlineApi\Models\MeterCount;
+
+do {
+    $deleted = MeterCount::forgetScope(KeyScope::tenant('acme'));
+} while ($deleted > 0);
+```
+
+Call `forgetScope()` outside a transaction of your own. Until the withdrawal the meter job still
+counts under the sheet, and a portion that loses a deadlock against it runs again, at most twice;
+inside a transaction the engine rolls back all of it, and the deadlock reaches your code as a
+`DeadlockException`.
+
+Run the loop once more after the package has withdrawn the scope, which
+`php artisan frontline:status` lists: until then the gateways still forward the tenant's keys, and
+their counts can arrive after the first loop. From the withdrawal on, the meter counts every request
+of those keys without key and key sheet. The package dispatches `ScopeWithdrawn` each time the
+withdrawal goes out, so run the second loop in a listener, registered in a service provider's
+`boot()`:
+
+```php
+use Illuminate\Support\Facades\Event;
+use Pushery\FrontlineApi\Events\ScopeWithdrawn;
+use Pushery\FrontlineApi\Models\MeterCount;
+
+Event::listen(function (ScopeWithdrawn $event): void {
+    do {
+        $deleted = MeterCount::forgetScope($event->scope);
+    } while ($deleted > 0);
+});
+```
+
+A loop that finds nothing of the scope deletes nothing, so the listener may run again. An exception
+it throws is reported and does not fail the withdrawal; a listener class that implements
+`ShouldQueue` gets the retries of its queue.
 
 Block a route at once without a deployment, and lift the block again:
 
@@ -286,6 +375,9 @@ use Pushery\FrontlineApi\Health\FrontlineHealth;
 $results = app(FrontlineHealth::class)->check();
 ```
 
+While the store or the database cannot be read, `sheets` and `meter` fail with a line that says
+what to do, and `signature` is still judged.
+
 ## Anti-Patterns
 
 - Listening to `DiagnosingHealth` with the package's checks. `/up` and the gateway's probe fire it,
@@ -295,8 +387,17 @@ $results = app(FrontlineHealth::class)->check();
   each request the gateway signed, and an address listed there could speak for it.
 - A key prefix on the `frontline` Redis connection. The gateways read the names exactly as written,
   and the package refuses such a connection.
-- A database other than 0 on the `frontline` Redis connection, also in the path of its `url`. The
-  gateways read only database 0, and the package refuses such a connection.
+- A database other than 0 on the `frontline` Redis connection, also in the path of its `url` or in
+  its `options`. The gateways read only database 0, and the package refuses such a connection.
+- A persistent `frontline` Redis connection without `database`. Neither client selects a database
+  the connection does not name, so it can stay on the database another connection selected, and
+  the package refuses such a connection.
+- A default cache store that holds no lock for every worker that publishes: `CACHE_STORE=null`,
+  `array` outside a test suite, since it locks only within its own process, or `file` on more than
+  one server. Publishing takes a lock for each sheet and for the heartbeat from that store, and
+  refuses `null` before it takes a sequence. Use `redis` or `database`.
+- A cluster for the `frontline` Redis connection, under `clusters` or as a list of servers. The
+  gateways read the store from a single server, and the package refuses such a connection.
 - A `root` or a `prefix` on the `frontline` disk, or a `scoped` disk in its place. The gateways read
   the copies from the top of their bucket, and the package refuses an `s3` disk that would write
   them anywhere else.
@@ -309,7 +410,12 @@ $results = app(FrontlineHealth::class)->check();
   `php artisan frontline:routes --check` reports a route that lacks any of them.
 - Limits of Laravel's own with numbers of their own. Register `SecondLine` instead, so the numbers
   come from the same tiers as the gateway's.
-- Every key of a large product in the product scope. A gateway reloads a key sheet of more than
+- Every key of a large product without a tenant part. A gateway reloads a key sheet of more than
   20,000 keys slowly and refuses one of more than 100,000, and the package does not publish such a
-  sheet. Let the key source name a scope per tenant, so that each tenant's keys get a sheet of
-  their own.
+  sheet. Issue new keys with a tenant part, which the key source keeps in the scope of that part.
+- A key in the scope of a tenant part it does not carry, such as a key of the product moved to the
+  scope of the tenant it acts for. A gateway looks a key up only in the sheet of its tenant part and
+  refuses it as unknown.
+- Removing or renaming a tier while keys still name it. A gateway refuses a key whose tier the
+  product sheet does not carry with 401. Add the new tier, move the keys, then drop the old one,
+  each step once the sheets of the step before went out.

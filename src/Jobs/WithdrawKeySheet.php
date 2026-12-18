@@ -6,15 +6,25 @@ namespace Pushery\FrontlineApi\Jobs;
 
 use DateInterval;
 use DateTimeImmutable;
+use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Contracts\Filesystem\Factory as FilesystemFactory;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
+use Illuminate\Contracts\Redis\Factory as RedisFactory;
 use Override;
+use Pushery\FrontlineApi\Events\ScopeWithdrawn;
 use Pushery\FrontlineApi\Jobs\Concerns\EndsItsUniqueLock;
 use Pushery\FrontlineApi\Keys\KeyScope;
 use Pushery\FrontlineApi\Sheets\KeySheet;
+use Pushery\FrontlineApi\Sheets\PublishedSheet;
+use Pushery\FrontlineApi\Sheets\PublishedSheets;
 use Pushery\FrontlineApi\Sheets\SheetHeader;
-use Pushery\FrontlineApi\Sheets\SheetStore;
+use Pushery\FrontlineApi\Sheets\SheetSequence;
 use Pushery\FrontlineApi\Signing\PayloadType;
+use Throwable;
 
 /**
  * Withdraws the key sheet of a scope the key source no longer names, such as the scope of a tenant
@@ -22,7 +32,12 @@ use Pushery\FrontlineApi\Signing\PayloadType;
  * then on every key of the scope is unknown to the gateways, as after any revocation. The empty
  * sheet lives as long as the last sheet of the scope would have, and at least ten minutes, and it is
  * not renewed. Once it has expired, the job removes it from the store, its index, the object storage
- * and the record, and the heartbeat no longer names it.
+ * and the record, and the heartbeat no longer names it. A copy the disk does not remove keeps the
+ * record, with the refusal noted, until a later run removes both. A withdrawal that runs once the
+ * sheet is gone from the record and the index, as one queued while the removal ran, publishes
+ * nothing.
+ *
+ * Each time the empty sheet goes out, the job dispatches ScopeWithdrawn with the scope.
  *
  * A scope that comes back gets its next sheet under the next sequence, above every sheet a gateway
  * holds.
@@ -40,14 +55,36 @@ final class WithdrawKeySheet extends PublishesSheet implements ShouldBeUniqueUnt
 
     public function __construct(public KeyScope $scope) {}
 
+    /**
+     * Withdraws the scope, and dispatches ScopeWithdrawn once the empty sheet has gone out, after the
+     * lock of the sheet is released. A run that publishes nothing dispatches nothing. An exception a
+     * listener throws is reported and does not fail the job: the sheet has gone out, and a retry would
+     * find it unchanged and dispatch nothing.
+     */
+    #[Override]
+    public function handle(Repository $config, SheetSequence $sequence, PublishedSheets $published, CacheFactory $cache, RedisFactory $redis, FilesystemFactory $filesystems, Container $container): ?PublishedSheet
+    {
+        $sheet = parent::handle($config, $sequence, $published, $cache, $redis, $filesystems, $container);
+
+        if ($sheet instanceof PublishedSheet) {
+            try {
+                $container->make(Dispatcher::class)->dispatch(new ScopeWithdrawn($this->scope));
+            } catch (Throwable $exception) {
+                $container->make(ExceptionHandler::class)->report($exception);
+            }
+        }
+
+        return $sheet;
+    }
+
     public function uniqueId(): string
     {
-        return 'withdraw:'.SheetStore::keySheetName($this->scope);
+        return 'withdraw:'.$this->scope->sheetName();
     }
 
     protected function sheet(): string
     {
-        return SheetStore::keySheetName($this->scope);
+        return $this->scope->sheetName();
     }
 
     protected function payloadType(): PayloadType

@@ -10,6 +10,7 @@ use Illuminate\Support\Str;
 use Pushery\FrontlineApi\Exceptions\InvalidRouteDeclaration;
 use Pushery\FrontlineApi\Jobs\PublishRuleSheet;
 use Pushery\FrontlineApi\Models\RouteBlock;
+use Pushery\FrontlineApi\Routing\RouteChecks;
 use Pushery\FrontlineApi\Routing\RouteDeclaration;
 use Pushery\FrontlineApi\Routing\RouteDeclarations;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -23,6 +24,8 @@ use Throwable;
  * the `404` of an unknown path. The block is a row in the database, so clearing a cache does not
  * lift it; `frontline:unblock` does. When the product sheet cannot go out, the block stands all the
  * same, the command names the reason and fails, and the next publication carries the block.
+ * Without an API host in `frontline-api.host` no route is on it, so the command blocks nothing and
+ * names the setting.
  */
 #[AsCommand(name: 'frontline:block')]
 final class BlockCommand extends Command
@@ -32,7 +35,7 @@ final class BlockCommand extends Command
      */
     protected $signature = 'frontline:block
         {route : The name of the route on the API host}
-        {--reason= : Why the route is blocked, kept with the block}';
+        {--reason= : Why the route is blocked, kept with the block: required, 1 to '.RouteBlock::REASON_LENGTH.' characters}';
 
     /**
      * @var string
@@ -51,6 +54,20 @@ final class BlockCommand extends Command
             return self::FAILURE;
         }
 
+        // A terminal set to another encoding sends bytes that are no UTF-8: PostgreSQL refuses to store
+        // them, as MySQL does in strict mode, and SQLite keeps them as they are.
+        if (! mb_check_encoding($reason, 'UTF-8')) {
+            $this->error('A block needs a reason in UTF-8, and the one given is in another encoding: --reason="..."');
+
+            return self::FAILURE;
+        }
+
+        if ($declarations->host() === null) {
+            $this->error(RouteDeclarations::NO_HOST.', so no route on it can be blocked.');
+
+            return self::FAILURE;
+        }
+
         try {
             $names = array_map(static fn (RouteDeclaration $declaration): string => $declaration->entry['name'], $declarations->declarations());
         } catch (InvalidRouteDeclaration $exception) {
@@ -61,6 +78,14 @@ final class BlockCommand extends Command
 
         if (! in_array($route, $names, true)) {
             $this->error(OutputFormatter::escape('No route on the API host is named "'.$route.'".'));
+
+            return self::FAILURE;
+        }
+
+        // The product sheet refuses a route of another name, so a block of it would never reach a
+        // gateway, and once the route is renamed the block names no route.
+        if (preg_match(RouteChecks::NAME, $route) !== 1) {
+            $this->error(OutputFormatter::escape('The route "'.$route.'" cannot be blocked: its name is outside '.RouteChecks::NAME_RULE.', and no product sheet carries a route of such a name.'));
 
             return self::FAILURE;
         }

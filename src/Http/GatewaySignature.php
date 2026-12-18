@@ -18,6 +18,11 @@ use SensitiveParameter;
 final class GatewaySignature
 {
     /**
+     * The header the gateway sends the signature in.
+     */
+    public const string HEADER = 'Frontline-Signature';
+
+    /**
      * The first line of every canonical form, which keeps a signature of this scheme from matching
      * a text built for another purpose.
      */

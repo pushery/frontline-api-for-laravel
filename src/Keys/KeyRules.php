@@ -43,6 +43,8 @@ final readonly class KeyRules
     /**
      * @param  array<array-key, string>|null  $cidrs  address ranges such as `203.0.113.0/24` or `2001:db8::/32`
      * @param  array<array-key, string>|null  $routes  route names such as `api.links.index`
+     *
+     * @throws InvalidSheetValue when a rule is an empty list, names a value twice, or holds an address range or a route name of another form
      */
     public function __construct(?array $cidrs = null, ?array $routes = null)
     {

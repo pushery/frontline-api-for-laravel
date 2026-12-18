@@ -12,8 +12,8 @@ use InvalidArgumentException;
  * more the gateway may still answer with it while Laravel fails, and which request headers the
  * response depends on.
  *
- * The header is a dictionary in the canonical serialization of RFC 9651. The gateway reads that
- * spelling and no other, so any other spelling grants nothing.
+ * The header is a dictionary in the canonical serialization of RFC 9651. A gateway that keeps
+ * responses reads that spelling and no other, so any other spelling grants nothing.
  */
 final readonly class CachePermission
 {
@@ -37,7 +37,7 @@ final readonly class CachePermission
     public array $vary;
 
     /**
-     * @param  list<string>  $vary  names of the request headers the response depends on, in any case and order
+     * @param  list<string>  $vary  names of the request headers the response depends on, in upper or lower case and in any order
      */
     public function __construct(
         public int $maxAge,
@@ -124,6 +124,24 @@ final readonly class CachePermission
         }
 
         return new self($maxAge, $staleIfError, $vary);
+    }
+
+    /**
+     * The permission a response grants with the values of its `Frontline-Cache` field lines, in their
+     * order, or why it grants none. One line is read as its value, and no line as an empty value.
+     * More lines grant nothing, even when each is valid and all are the same: a recipient that joins
+     * them reads a value the canonical serialization refuses, and one that reads only the first line
+     * takes a part of what the response sent for all of it.
+     *
+     * @param  list<string>  $lines  the value of each line that sets the header, in their order
+     */
+    public static function fromHeaderLines(array $lines): self|CacheRefusal
+    {
+        if (count($lines) > 1) {
+            return CacheRefusal::RepeatedHeader;
+        }
+
+        return self::fromHeader($lines[0] ?? '');
     }
 
     /**

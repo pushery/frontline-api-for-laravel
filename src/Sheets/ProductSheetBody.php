@@ -18,10 +18,10 @@ use stdClass;
  * Laravel matches them.
  *
  * It refuses a body the gateway would refuse as a whole: no tier, a tier named twice, tiers that do
- * not all name the same limit classes, no route, a checked route or an operation whose class no
- * tier names, a setting that would write a number the gateway does not take, as
- * RouteDeclarations::settingRefusals() names it, what RouteChecks::refusals() names in a route, and
- * the conflicts RouteDeclarations::conflicts() names.
+ * not all name the same limit classes, no API host or no route on it, a checked route or an
+ * operation whose class no tier names, a setting that would write a number the gateway does not
+ * take, as RouteDeclarations::settingRefusals() names it, what RouteChecks::refusals() names in a
+ * route, and the conflicts RouteDeclarations::conflicts() names.
  *
  * @internal
  */
@@ -68,9 +68,15 @@ final readonly class ProductSheetBody
         $body = new stdClass;
         $body->backend = [
             'max_concurrency' => $this->integer('frontline-api.backend.max_concurrency', self::DEFAULT_MAX_CONCURRENCY),
-            'timeout_seconds' => $this->integer('frontline-api.declaration.timeout_seconds', 30),
+            'timeout_seconds' => $this->integer('frontline-api.declaration.timeout_seconds', RouteDeclarations::DEFAULT_TIMEOUT_SECONDS),
         ];
         $body->tiers = $tiers;
+
+        // Without an API host no route is on it, and the refusal names the setting, not the routes.
+        if ($this->declarations->host() === null) {
+            throw InvalidSheetValue::because('product sheet', RouteDeclarations::NO_HOST.', and the gateway takes no product sheet without a route on it');
+        }
+
         $declarations = $this->declarations->declarations();
         $conflicts = [...$this->declarations->settingRefusals(), ...array_merge(...array_map(RouteChecks::refusals(...), $declarations)), ...RouteDeclarations::conflicts($declarations)];
 

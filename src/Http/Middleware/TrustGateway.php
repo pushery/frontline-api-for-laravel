@@ -27,6 +27,12 @@ use Pushery\FrontlineApi\Http\GatewayCheck;
  */
 final readonly class TrustGateway
 {
+    /**
+     * The first twelve bytes of an IPv4-mapped IPv6 address, the form in which a web server reports an
+     * IPv4 connection to a socket that takes both families.
+     */
+    private const string IPV4_MAPPED_PREFIX = "\0\0\0\0\0\0\0\0\0\0\xff\xff";
+
     public function __construct(private Repository $config, private Application $app) {}
 
     /**
@@ -48,7 +54,8 @@ final readonly class TrustGateway
 
     /**
      * Whether the address is one the gateway connects from, compared in binary form, so that each
-     * spelling of an IPv6 address counts as the same address.
+     * spelling of an IPv6 address counts as the same address, and an IPv4-mapped IPv6 address as the
+     * IPv4 address it holds.
      */
     private function isGatewayAddress(string $address): bool
     {
@@ -59,17 +66,29 @@ final readonly class TrustGateway
             return false;
         }
 
-        return array_any(array_filter($addresses, is_string(...)), static fn (string $gateway): bool => self::addressOf($gateway) === $packed);
+        $connection = self::unmapped($packed);
+
+        return array_any(array_filter($addresses, is_string(...)), static fn (string $gateway): bool => self::addressOf($gateway) === $connection);
     }
 
     /**
      * The binary form of an entry of `frontline-api.gateway.addresses`, or null for an entry that is
      * no IP address, such as a range, a name or an address with a port, which matches no connection.
+     * An IPv4-mapped IPv6 address, such as `::ffff:192.0.2.10`, reads as the IPv4 address it holds.
      */
     public static function addressOf(string $entry): ?string
     {
         $packed = inet_pton(trim($entry));
 
-        return $packed === false ? null : $packed;
+        return $packed === false ? null : self::unmapped($packed);
+    }
+
+    /**
+     * An address in binary form, an IPv4-mapped IPv6 address as the IPv4 address it holds, as
+     * Symfony's IpUtils matches it for the proxies the application trusts.
+     */
+    private static function unmapped(string $packed): string
+    {
+        return str_starts_with($packed, self::IPV4_MAPPED_PREFIX) ? substr($packed, 12) : $packed;
     }
 }
