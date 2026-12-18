@@ -51,6 +51,12 @@ final class SigningKeyCommand extends Command
     public function handle(Repository $config): int
     {
         if ($this->option('show') === true) {
+            if ($this->argument('label') !== null || $this->option('next') === true) {
+                $this->error('--show prints the public keys every gateway holds and makes no key, so it takes neither a label nor --next.');
+
+                return self::FAILURE;
+            }
+
             return $this->show($config);
         }
 

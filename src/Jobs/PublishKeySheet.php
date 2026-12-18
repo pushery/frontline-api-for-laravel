@@ -16,7 +16,6 @@ use Pushery\FrontlineApi\Keys\Key;
 use Pushery\FrontlineApi\Keys\KeyScope;
 use Pushery\FrontlineApi\Sheets\KeySheet;
 use Pushery\FrontlineApi\Sheets\SheetHeader;
-use Pushery\FrontlineApi\Sheets\SheetStore;
 use Pushery\FrontlineApi\Signing\PayloadType;
 use Pushery\FrontlineApi\Signing\SigningKey;
 
@@ -32,8 +31,10 @@ use Pushery\FrontlineApi\Signing\SigningKey;
  * names the sheet.
  *
  * Two jobs of one scope wait in the queue as one: a second one dispatched while the first waits is
- * dropped, for five minutes at most, and one dispatched while the first runs waits for its lock and
- * publishes what changed meanwhile, so no change made during a run is lost.
+ * dropped, for five minutes at most, and one dispatched while the first runs waits up to 30 seconds
+ * for its lock and publishes what changed meanwhile. Should the first run longer, the second fails
+ * before it takes the lock, and the net of the next minute publishes the change, so no change made
+ * during a run is lost.
  */
 final class PublishKeySheet extends PublishesSheet implements ShouldBeUniqueUntilProcessing
 {
@@ -48,12 +49,12 @@ final class PublishKeySheet extends PublishesSheet implements ShouldBeUniqueUnti
 
     public function uniqueId(): string
     {
-        return SheetStore::keySheetName($this->scope);
+        return $this->scope->sheetName();
     }
 
     protected function sheet(): string
     {
-        return SheetStore::keySheetName($this->scope);
+        return $this->scope->sheetName();
     }
 
     protected function payloadType(): PayloadType

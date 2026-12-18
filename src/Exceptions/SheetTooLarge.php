@@ -6,7 +6,6 @@ namespace Pushery\FrontlineApi\Exceptions;
 
 use Pushery\FrontlineApi\Keys\KeyScope;
 use Pushery\FrontlineApi\Sheets\KeySheet;
-use Pushery\FrontlineApi\Sheets\SheetStore;
 use Pushery\FrontlineApi\Signing\Envelope;
 use RuntimeException;
 
@@ -27,7 +26,7 @@ final class SheetTooLarge extends RuntimeException
      */
     public static function keys(KeyScope $scope): self
     {
-        return new self('The key sheet "'.SheetStore::keySheetName($scope).'" would list more than '.number_format(KeySheet::LARGEST_KEY_COUNT).' keys, the most a gateway loads. '.KeySheet::howToShrink($scope));
+        return new self('The key sheet "'.$scope->sheetName().'" would list more than '.number_format(KeySheet::LARGEST_KEY_COUNT).' keys, the most a gateway loads. '.KeySheet::howToShrink($scope));
     }
 
     /**
@@ -37,7 +36,7 @@ final class SheetTooLarge extends RuntimeException
      */
     public static function envelope(KeyScope $scope, int $bytes): self
     {
-        return new self('The envelope of the key sheet "'.SheetStore::keySheetName($scope).'" would hold about '.number_format($bytes).' bytes, more than the '.number_format(Envelope::LARGEST_BYTES).' a gateway loads. '.KeySheet::howToShrink($scope));
+        return new self('The envelope of the key sheet "'.$scope->sheetName().'" would hold about '.number_format($bytes).' bytes, more than the '.number_format(Envelope::LARGEST_BYTES).' a gateway loads. '.KeySheet::howToShrink($scope));
     }
 
     /**

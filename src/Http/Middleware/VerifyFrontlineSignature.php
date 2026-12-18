@@ -17,7 +17,9 @@ use Pushery\FrontlineApi\Http\GatewayRequest;
 use Pushery\FrontlineApi\Http\GatewaySignature;
 use Pushery\FrontlineApi\Http\SignatureVerdict;
 use Pushery\FrontlineApi\Http\SignedRequest;
+use Pushery\FrontlineApi\Routing\RouteChecks;
 use Pushery\FrontlineApi\Routing\RouteDeclarations;
+use Pushery\FrontlineApi\Support\EnvValue;
 
 /**
  * Lets a request to a route on the API host through only when the gateway signed it, within the
@@ -33,7 +35,10 @@ use Pushery\FrontlineApi\Routing\RouteDeclarations;
  * that Laravel matched to another route gets the same 404. In observe mode, `frontline-api.gateway.mode`,
  * the gateway forwards a request that matches no route of its product sheet without that header. Such
  * a request reaches the route Laravel matches, within the longest timeout of the routes on the API
- * host; in enforce mode it gets the 404.
+ * host; in enforce mode it gets the 404. Observe mode holds every other signature but the health
+ * probe's to that longest timeout as well, since the gateway gives a request it would refuse the
+ * widest limits of its sheet. A signature that does not hold within the longest timeout the gateway
+ * takes at all gets the 404 before the check reads a declaration of a route.
  *
  * The package puts it first in Laravel's middleware priority, so it runs before every middleware
  * that list orders, authentication and the binding of a model among them, and neither ever answers
@@ -64,24 +69,36 @@ final readonly class VerifyFrontlineSignature
         }
 
         $signed = SignedRequest::of($request);
-        $unrouted = $signed->route === '' && $this->config->get('frontline-api.gateway.mode') === 'observe';
-        $timeout = $unrouted ? $this->declarations->longestTimeout() : $this->timeout($request);
+        // A published config reaches the mode past the check of its file, so it is read by the same rule.
+        $observing = EnvValue::choice($this->config->get('frontline-api.gateway.mode'), ['enforce', 'observe']) === 'observe';
+        $unrouted = $observing && $signed->route === '';
+        // No window is wider than the longest timeout the gateway takes, so a signature that fails in
+        // it fails in every window, and the request is answered before a declaration is read.
+        $verdict = $this->verdict($request, $signed, RouteChecks::LONGEST_TIMEOUT_SECONDS);
 
-        $verdict = $timeout === null ? null : GatewaySignature::verify(
-            array_values(array_filter($request->headers->all('frontline-signature'), is_string(...))),
-            $signed,
-            GatewayCheck::accepted($this->config),
-            Date::now()->getTimestamp(),
-            $timeout,
-        );
+        if ($verdict === SignatureVerdict::Valid) {
+            $longest = $unrouted ? $this->declarations->longestTimeout() : null;
+            $timeout = $longest ?? $this->timeout($request);
+            $verdict = $timeout === null ? null : $this->verdict($request, $signed, $timeout);
+
+            // In observe mode the gateway gives a request it would refuse the longest timeout of its
+            // product sheet, and a body above 1 MiB keeps arriving after the gateway signed the
+            // request, so a signature too old for its route's own timeout is held to the longest one.
+            // The health probe keeps its fixed timeout.
+            if ($observing && $verdict === SignatureVerdict::Expired && $signed->route !== RouteDeclarations::HEALTH_ROUTE) {
+                $verdict = $this->verdict($request, $signed, $longest ?? $this->declarations->longestTimeout());
+            }
+        }
 
         $route = $request->route();
 
         // A valid signature holds only for the route the gateway checked: a request Laravel matched
         // to another route, by another reading of its path, gets the same answer as no signature.
-        // Without a route name it reaches the route Laravel matches, in observe mode only. A route
-        // whose declaration cannot be read has no window to check a signature in, and no product
-        // sheet can be built with it, so it gets the same answer.
+        // Without a route name it reaches the route Laravel matches, in observe mode only, held to
+        // the longest timeout, so the declaration of that route is not read for its window. A
+        // request that names a route whose declaration cannot be read gets the same answer in either
+        // mode: the route has no window to check the signature in, and no product sheet can be built
+        // with it.
         if ($verdict !== SignatureVerdict::Valid || ! $route instanceof Route || (! $unrouted && $route->getName() !== $signed->route)) {
             // The exception and the message the router throws for a path no route matches.
             abort(404, sprintf('The route %s could not be found.', $request->path()));
@@ -95,7 +112,7 @@ final readonly class VerifyFrontlineSignature
     /**
      * The response without a `Frontline-Cache` header the gateway must not act on. The header stays
      * only on a `GET` or `HEAD` request to a route whose declaration allows caching and that is no
-     * stream, on a response with status 200, and only as a permission the gateway reads.
+     * stream, on a response with status 200, and only set once, as a permission the gateway reads.
      *
      * Laravel hands a route middleware the response as a Symfony response, of whatever class the
      * route answered with, so the header is reached through the response's own `headers`.
@@ -107,7 +124,7 @@ final readonly class VerifyFrontlineSignature
     {
         $headers = is_object($response) && property_exists($response, 'headers') ? $response->headers : null;
 
-        if (is_object($response) && is_object($headers) && method_exists($headers, 'get') && method_exists($headers, 'remove') && ! $this->cachePermitted($request, $response, $headers->get(CachePermission::HEADER))) {
+        if (is_object($response) && is_object($headers) && method_exists($headers, 'all') && method_exists($headers, 'remove') && ! $this->cachePermitted($request, $response, $headers->all(CachePermission::HEADER))) {
             $headers->remove(CachePermission::HEADER);
         }
 
@@ -115,14 +132,23 @@ final readonly class VerifyFrontlineSignature
     }
 
     /**
-     * Whether the gateway may act on the response's `Frontline-Cache` value, or there is none.
+     * Whether the gateway may act on the response's `Frontline-Cache` header, or there is none. The
+     * lines of the header are read as a gateway that keeps responses reads them, so a header set
+     * more than once is no permission, whether its values differ or not.
      *
-     * @param  mixed  $value  the header's value as the response's header bag answers it
+     * @param  mixed  $values  every value of the header, as the response's header bag answers them
      */
-    private function cachePermitted(Request $request, object $response, mixed $value): bool
+    private function cachePermitted(Request $request, object $response, mixed $values): bool
     {
-        if ($value === null) {
+        if ($values === []) {
             return true;
+        }
+
+        $lines = [];
+
+        foreach (is_array($values) ? $values : [] as $value) {
+            // A value that is no text grants nothing, as an empty one grants nothing.
+            $lines[] = is_string($value) ? $value : '';
         }
 
         $route = $request->route();
@@ -139,8 +165,7 @@ final readonly class VerifyFrontlineSignature
             && in_array($request->getRealMethod(), ['GET', 'HEAD'], true)
             && method_exists($response, 'getStatusCode')
             && $response->getStatusCode() === 200
-            && is_string($value)
-            && CachePermission::fromHeader($value) instanceof CachePermission;
+            && CachePermission::fromHeaderLines($lines) instanceof CachePermission;
     }
 
     /**
@@ -160,5 +185,19 @@ final readonly class VerifyFrontlineSignature
         } catch (InvalidRouteDeclaration) {
             return null;
         }
+    }
+
+    /**
+     * What the check of the gateway's signature finds, within the timeout in seconds.
+     */
+    private function verdict(Request $request, SignedRequest $signed, int $timeout): SignatureVerdict
+    {
+        return GatewaySignature::verify(
+            array_values(array_filter($request->headers->all(GatewaySignature::HEADER), is_string(...))),
+            $signed,
+            GatewayCheck::accepted($this->config),
+            Date::now()->getTimestamp(),
+            $timeout,
+        );
     }
 }

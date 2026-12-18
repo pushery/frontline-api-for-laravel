@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace Pushery\FrontlineApi\Keys;
 
 use DateTimeInterface;
+use Pushery\FrontlineApi\Exceptions\InvalidSheetValue;
 use Pushery\FrontlineApi\Support\SheetValue;
+use SensitiveParameter;
 
 /**
  * One key as a key sheet carries it.
  *
  * The sheet holds the public identifier inside the key and the fingerprint of the whole key, never
  * the key itself, so a source never hands the package a secret. A revoked key is not in the sheet
- * at all, and the gateway then treats it as unknown.
+ * at all, and the gateway then treats it as unknown. An identifier or a fingerprint of the wrong
+ * form is refused without its value, which may be the key itself where a source stored the key in
+ * its place.
  */
 final readonly class Key
 {
@@ -73,18 +77,20 @@ final readonly class Key
      * @param  string  $fingerprint  `sha256:` followed by 64 lower-case hex digits
      * @param  string|null  $tenant  up to 64 characters of A-Z, a-z, 0-9, `.`, `_` and `-`
      * @param  array<array-key, string>  $abilities  each ability once
+     *
+     * @throws InvalidSheetValue when a value is not of the form its field takes, or the abilities name one twice
      */
     public function __construct(
-        string $id,
-        string $fingerprint,
+        #[SensitiveParameter] string $id,
+        #[SensitiveParameter] string $fingerprint,
         ?string $tenant,
         string $tier,
         array $abilities,
         public KeyRules $rules,
         DateTimeInterface $notAfter,
     ) {
-        $this->id = SheetValue::matching('key id', $id, self::ID, '12 characters of a-z and 0-9');
-        $this->fingerprint = SheetValue::matching('key fingerprint', $fingerprint, self::FINGERPRINT, '"sha256:" followed by 64 lower-case hex digits');
+        $this->id = SheetValue::concealed('key id', $id, self::ID, '12 characters of a-z and 0-9');
+        $this->fingerprint = SheetValue::concealed('key fingerprint', $fingerprint, self::FINGERPRINT, '"sha256:" followed by 64 lower-case hex digits');
         $this->tenant = $tenant === null ? null : SheetValue::matching('key tenant', $tenant, self::TENANT, '1 to 64 characters of A-Z, a-z, 0-9, ".", "_" and "-"');
         $this->tier = SheetValue::name('key tier', $tier);
         $this->abilities = array_map($this->ability(...), SheetValue::distinct('key abilities', $abilities));

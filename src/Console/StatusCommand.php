@@ -10,6 +10,7 @@ use Illuminate\Console\Command;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Redis\Factory as RedisFactory;
+use Illuminate\Database\QueryException;
 use Pushery\FrontlineApi\Exceptions\StoreNotUsable;
 use Pushery\FrontlineApi\Health\FrontlineHealth;
 use Pushery\FrontlineApi\Health\HealthResult;
@@ -55,21 +56,29 @@ final class StatusCommand extends Command
 
         try {
             $state = FrontlineState::read($config, $redis, $published);
-        } catch (StoreNotUsable $notUsable) {
+            $blocks = $this->blocksWithoutRoute($declarations);
+        } catch (StoreNotUsable|QueryException $exception) {
+            // A database that does not answer, or lacks a table of the package, is named like a store
+            // the package cannot use, so that --json prints an object in this case too.
+            $message = $exception instanceof QueryException ? 'The database could not be read: '.$exception->getMessage() : $exception->getMessage();
+
             if ($json) {
-                $this->output->writeln(json_encode(['error' => $notUsable->getMessage()], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), OutputStyle::OUTPUT_RAW);
+                // The message quotes a setting as the host wrote it, in whatever encoding that was.
+                $this->output->writeln(json_encode(['error' => $message], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), OutputStyle::OUTPUT_RAW);
             } else {
-                $this->error(OutputFormatter::escape($notUsable->getMessage()));
+                $this->error(OutputFormatter::escape($message));
             }
 
             return self::FAILURE;
         }
 
         $checks = $health->judge($state);
-        $status = $this->status($state, $checks, $this->blocksWithoutRoute($declarations));
+        $status = $this->status($state, $checks, $blocks);
 
         if ($json) {
-            $this->output->writeln(json_encode($status, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR), OutputStyle::OUTPUT_RAW);
+            // A text from the database, such as the reason of a block a host wrote through the model,
+            // can hold bytes of another encoding: each prints as U+FFFD instead of stopping the JSON.
+            $this->output->writeln(json_encode($status, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR), OutputStyle::OUTPUT_RAW);
         } else {
             $this->print($status);
         }
@@ -214,7 +223,7 @@ final class StatusCommand extends Command
         }
 
         foreach ($status['blocks_without_route'] as $block) {
-            $this->warn(OutputFormatter::escape('The block on "'.$block['route'].'" names no route on the API host. Lift it with php artisan frontline:unblock '.$block['route'].'.'));
+            $this->warn(OutputFormatter::escape('The block on "'.$block['route'].'", set at '.$block['blocked_at'].' with the reason "'.$block['reason'].'", names no route on the API host. Lift it with php artisan frontline:unblock '.$block['route'].'.'));
         }
 
         foreach ($status['checks'] as $check) {
@@ -244,12 +253,18 @@ final class StatusCommand extends Command
 
     /**
      * The blocks whose route the API host no longer has. A block lives on until it is lifted, and the
-     * gateway finds no route of its name to block.
+     * gateway finds no route of its name to block. Without an API host in `frontline-api.host` no
+     * route can be named, so no block is judged, and the product sheet names the setting when it
+     * cannot go out.
      *
      * @return list<Block>
      */
     private function blocksWithoutRoute(RouteDeclarations $declarations): array
     {
+        if ($declarations->host() === null) {
+            return [];
+        }
+
         $names = [];
         $blocks = [];
 

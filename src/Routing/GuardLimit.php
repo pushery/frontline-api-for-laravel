@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi\Routing;
 
+use Pushery\FrontlineApi\Exceptions\InvalidSheetValue;
 use Pushery\FrontlineApi\Support\SheetValue;
 
 /**
@@ -16,6 +17,8 @@ final readonly class GuardLimit
 
     /**
      * Requests per minute from one client address.
+     *
+     * @throws InvalidSheetValue when the number lies outside 1 to 2^53 - 1
      */
     public static function perIp(int $perMinute): self
     {
@@ -24,6 +27,8 @@ final readonly class GuardLimit
 
     /**
      * Requests per minute for one value of the route parameter.
+     *
+     * @throws InvalidSheetValue when the parameter name is of another form or the number lies outside 1 to 2^53 - 1
      */
     public static function perParameter(string $parameter, int $perMinute): self
     {

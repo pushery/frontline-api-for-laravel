@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi\Routing;
 
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Routing\Route;
 use Pushery\FrontlineApi\Exceptions\InvalidRouteDeclaration;
+use Pushery\FrontlineApi\Limits\SecondLine;
 use Pushery\FrontlineApi\Support\SheetValue;
 use stdClass;
 
@@ -34,8 +36,9 @@ final readonly class RouteDeclaration
 
     /**
      * @param  array{name: string, methods: list<string>, pattern: string, constraints: stdClass, ability: string|null, behavior: string, reason: string|null, effect: string, limit_class: string|null, guard_limit: array{per: string, per_minute: int}|null, max_body_bytes: int, media_types: array{request: list<string>, response: list<string>}, cache: bool, stream: bool, timeout_seconds: int, operation_header: string|null, operations: list<array{name: string, limit_class: string}>|null, stealth: bool}  $entry
+     * @param  bool  $secondLine  whether the route runs the throttle of the second line, `throttle:frontline`, whose limits repeat the gateway's
      */
-    private function __construct(public array $entry, public bool $anyAbility) {}
+    private function __construct(public array $entry, public bool $anyAbility, public bool $secondLine) {}
 
     /**
      * One layer: the fields a call of `frontline()` was given, as the plain data `route:cache` keeps.
@@ -121,8 +124,8 @@ final readonly class RouteDeclaration
                     'media_types' => $mediaTypes = DeclaredValue::mediaTypes($name, $value),
                     'cache' => $cache = DeclaredValue::boolean($name, $field, $value),
                     'stream' => $stream = DeclaredValue::boolean($name, $field, $value),
-                    'timeout_seconds' => $timeout = DeclaredValue::integer($name, $field, $value, 1, 3600),
-                    'operation_header' => $operationHeader = DeclaredValue::text($name, $field, is_string($value) ? strtolower($value) : $value, DeclaredValue::OPERATION_HEADER, 'a header name'),
+                    'timeout_seconds' => $timeout = DeclaredValue::integer($name, $field, $value, 1, RouteChecks::LONGEST_TIMEOUT_SECONDS),
+                    'operation_header' => $operationHeader = DeclaredValue::text($name, $field, is_string($value) ? strtolower($value) : $value, DeclaredValue::OPERATION_HEADER, 'a header name of up to 64 characters of a-z, 0-9 and "-" that starts with a letter or a digit, in any case'),
                     'stealth' => $stealth = DeclaredValue::boolean($name, $field, $value),
                     'any_ability' => $anyAbility = DeclaredValue::boolean($name, $field, $value),
                     'operations' => $operations = DeclaredValue::operations($name, $value),
@@ -158,7 +161,14 @@ final readonly class RouteDeclaration
         }
 
         $methods = array_values(array_map(strtoupper(...), $route->methods()));
-        $takesBody = array_intersect($methods, ['POST', 'PUT', 'PATCH']) !== [];
+        // A declaration that sets one of the body limit and the request media types leaves the
+        // other to follow it, and one that sets neither leaves both to the methods: the gateway
+        // refuses every body of a route that takes no media type, and every body above the limit.
+        $maxBodyBytes ??= match (true) {
+            $mediaTypes !== null => $mediaTypes['request'] === [] ? 0 : $defaults['max_body_bytes'],
+            array_intersect($methods, ['POST', 'PUT', 'PATCH']) !== [] => $defaults['max_body_bytes'],
+            default => 0,
+        };
 
         return new self([
             'name' => $name,
@@ -173,15 +183,15 @@ final readonly class RouteDeclaration
             'effect' => $effect ?? self::effectOf($methods),
             'limit_class' => $limitClass ?? ($behavior === 'checked' ? $defaults['limit_class'] : null),
             'guard_limit' => $guardLimit,
-            'max_body_bytes' => $maxBodyBytes ?? ($takesBody ? $defaults['max_body_bytes'] : 0),
-            'media_types' => $mediaTypes ?? ['request' => $takesBody ? [self::JSON_API] : [], 'response' => [self::JSON_API]],
+            'max_body_bytes' => $maxBodyBytes,
+            'media_types' => $mediaTypes ?? ['request' => $maxBodyBytes > 0 ? [self::JSON_API] : [], 'response' => [self::JSON_API]],
             'cache' => $cache,
             'stream' => $stream,
             'timeout_seconds' => $timeout ?? ($stream ? $defaults['stream_timeout_seconds'] : $defaults['timeout_seconds']),
             'operation_header' => $operationHeader,
             'operations' => $operations,
             'stealth' => $stealth,
-        ], $anyAbility);
+        ], $anyAbility, self::runsTheSecondLine($middleware));
     }
 
     /**
@@ -240,6 +250,25 @@ final readonly class RouteDeclaration
         }
 
         return $abilities[0] ?? null;
+    }
+
+    /**
+     * Whether the route runs the throttle of the second line: Laravel's `ThrottleRequests`, or a class
+     * of it such as `ThrottleRequestsWithRedis`, with the limiter the second line registers.
+     *
+     * @param  list<string>  $middleware
+     */
+    private static function runsTheSecondLine(array $middleware): bool
+    {
+        foreach ($middleware as $item) {
+            $colon = strpos($item, ':');
+
+            if ($colon !== false && is_a(substr($item, 0, $colon), ThrottleRequests::class, true) && explode(',', substr($item, $colon + 1))[0] === SecondLine::LIMITER) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

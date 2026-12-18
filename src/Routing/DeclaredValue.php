@@ -184,7 +184,8 @@ final class DeclaredValue
         $types = [];
 
         foreach ($value as $type) {
-            $types[] = self::text($route, $field, $type, self::MEDIA_TYPE, 'media types without parameters');
+            // A media type is case-insensitive, and the product sheet writes it in lower case.
+            $types[] = self::text($route, $field, is_string($type) ? strtolower($type) : $type, self::MEDIA_TYPE, 'media types without parameters');
         }
 
         if (count(array_unique($types)) !== count($types)) {

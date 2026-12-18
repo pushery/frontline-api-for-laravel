@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
 use Pushery\FrontlineApi\Exceptions\InvalidSheetValue;
+use SensitiveParameter;
 
 /**
  * The checks a value passes before a rule sheet may carry it.
@@ -34,6 +35,19 @@ final class SheetValue
     {
         if (preg_match($pattern, $value) !== 1) {
             throw InvalidSheetValue::because($field, self::quoted($value).' is not '.$form);
+        }
+
+        return $value;
+    }
+
+    /**
+     * Checked as matching() checks it, and refused without the value: a field a key may be stored in
+     * by mistake keeps the key out of the message and out of the arguments of a stack trace.
+     */
+    public static function concealed(string $field, #[SensitiveParameter] string $value, string $pattern, string $form): string
+    {
+        if (preg_match($pattern, $value) !== 1) {
+            throw InvalidSheetValue::because($field, 'the value given is not '.$form.' (not shown, as it may be the key itself)');
         }
 
         return $value;

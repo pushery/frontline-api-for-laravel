@@ -35,7 +35,12 @@ final class UnblockCommand extends Command
     {
         $route = $this->argument('route');
 
-        if (RouteBlock::model()::query()->where('route', $route)->delete() === 0) {
+        // The name is compared here, byte for byte, rather than in the query: MySQL's usual collations
+        // tell no capital letters apart and some ignore a space at the end, and PostgreSQL refuses a
+        // name that is no UTF-8. The table holds the few routes an operator blocked.
+        $keys = RouteBlock::model()::query()->get()->filter(static fn (RouteBlock $block): bool => $block->route === $route)->modelKeys();
+
+        if ($keys === [] || RouteBlock::model()::query()->whereKey($keys)->delete() === 0) {
             $this->info(OutputFormatter::escape('"'.$route.'" is not blocked.'));
 
             return self::SUCCESS;

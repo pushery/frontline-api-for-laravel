@@ -13,6 +13,7 @@ use Illuminate\Redis\Connections\Connection;
 use Illuminate\Support\Facades\Storage;
 use LogicException;
 use Override;
+use Pushery\FrontlineApi\Jobs\PublishesSheet;
 use UnitEnum;
 
 /**
@@ -22,8 +23,9 @@ use UnitEnum;
  * `bind()` puts it in place of the Redis connection `frontline-api.store.connection` names, and every
  * other Redis connection of the application stays as it was. It answers the commands the package
  * sends to the store: the publishing script, which writes a sheet only above the sequence its index
- * records, the index itself, the heartbeat, the removal of a withdrawn scope, the gateways' reports,
- * of which it holds none, and the meter stream, which it holds empty.
+ * records and answers its own repetition as written, the index itself, the heartbeat, the removal of
+ * a withdrawn scope, the gateways' reports, of which it holds none, and the meter stream, which it
+ * holds empty.
  */
 final class FakeSheetStore extends Connection implements Factory
 {
@@ -86,7 +88,7 @@ final class FakeSheetStore extends Connection implements Factory
             'database.redis.'.$name.'.url' => null,
         ]);
         $container->instance('redis', $store);
-        Storage::fake(is_string($disk) && $disk !== '' ? $disk : 'frontline');
+        Storage::fake(is_string($disk) && $disk !== '' ? $disk : PublishesSheet::DEFAULT_COPIES_DISK);
 
         return $store;
     }
@@ -213,7 +215,8 @@ final class FakeSheetStore extends Connection implements Factory
 
     /**
      * The publishing script: the script, the number of keys, the sheet's name in the store, the index,
-     * the sheet's name, its sequence, the envelope and the channel it is announced on.
+     * the sheet's name, its sequence, the envelope and the channel it is announced on. The same
+     * publication sent again answers 1 and writes nothing, as the script does.
      *
      * @param  list<string>  $arguments
      */
@@ -225,7 +228,7 @@ final class FakeSheetStore extends Connection implements Factory
         $recorded = $this->index[$index][$sheet] ?? null;
 
         if ($recorded !== null && $recorded >= $sequence) {
-            return 0;
+            return $recorded === $sequence && ($this->values[$arguments[2] ?? ''] ?? null) === ($arguments[6] ?? '') ? 1 : 0;
         }
 
         $this->index[$index][$sheet] = $sequence;

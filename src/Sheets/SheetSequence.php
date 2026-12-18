@@ -22,6 +22,14 @@ use Pushery\FrontlineApi\Support\StoredTime;
  */
 final readonly class SheetSequence
 {
+    /**
+     * How far past the highest sequence a gateway reports the counter is moved once it fell behind
+     * the gateways: a day in milliseconds. A key sheet published after the last heartbeat a gateway
+     * reports carries a higher sequence that no report names, so a counter moved only just past the
+     * report could stay below it, and every gateway would refuse the next version of that sheet.
+     */
+    public const int RESTORE_MARGIN_MILLISECONDS = 86_400_000;
+
     public function __construct(private DatabaseManager $database) {}
 
     public function next(string $product, string $environment): int

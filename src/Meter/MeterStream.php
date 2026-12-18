@@ -6,6 +6,7 @@ namespace Pushery\FrontlineApi\Meter;
 
 use Illuminate\Redis\Connections\Connection;
 use Pushery\FrontlineApi\Exceptions\StoreNotUsable;
+use Pushery\FrontlineApi\Sheets\StoreCommand;
 
 /**
  * The meter stream of a product and environment, to which every gateway adds its batches. The
@@ -32,13 +33,13 @@ final readonly class MeterStream
 
     /**
      * The entries after the position, oldest first and at most $count of them: the payload of each
-     * entry by its id, or null for an entry without a payload.
+     * entry by its id as the gateway wrote it, or null for an entry without a payload.
      *
      * @return array<string, string|null>
      */
     public function after(string $position, int $count): array
     {
-        $answer = $this->connection->command('xrange', [$this->name, '('.$position, '+', $count]);
+        $answer = StoreCommand::send($this->connection, 'xrange', [$this->name, '('.$position, '+', $count]);
 
         if (! is_array($answer)) {
             throw StoreNotUsable::unreadable($this->connection->getName() ?? 'unnamed', $answer);

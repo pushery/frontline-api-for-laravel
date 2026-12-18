@@ -11,6 +11,7 @@ use Pushery\FrontlineApi\Keys\KeyScope;
 use Pushery\FrontlineApi\Signing\Envelope;
 use Pushery\FrontlineApi\Signing\PayloadType;
 use Pushery\FrontlineApi\Signing\SigningKey;
+use Pushery\FrontlineApi\Support\Protocol;
 use Pushery\FrontlineApi\Support\SheetJson;
 
 /**
@@ -60,13 +61,15 @@ final class KeySheet
     }
 
     /**
-     * What makes the key sheet of a scope smaller: the keys of the product spread over the sheets
-     * of its tenants, and a tenant's sheet loses the keys the tenant no longer uses.
+     * What makes the key sheet of a scope smaller. The product's sheet loses the keys no longer
+     * used and stops growing once new keys carry a tenant part; the keys it holds stay in it,
+     * since a gateway looks a key up only in the sheet of its tenant part. A tenant's sheet loses
+     * the keys the tenant no longer uses.
      */
     public static function howToShrink(KeyScope $scope): string
     {
         return match ($scope->tenant) {
-            null => 'Let the key source name a scope per tenant, so that the keys spread over the sheets of the tenants.',
+            null => 'Revoke the keys no longer used, and issue new keys with a tenant part, which the key source keeps in the scope of that part. A key without a tenant part stays in this sheet: a gateway looks a key up only in the sheet of its tenant part.',
             default => 'Revoke the keys the tenant "'.$scope->tenant.'" no longer uses.',
         };
     }
@@ -121,7 +124,7 @@ final class KeySheet
         $members = $scope->toSheet();
 
         return substr(SheetJson::encode([
-            'protocol' => 1,
+            'protocol' => Protocol::VERSION,
             'kind' => 'key_sheet',
             'product' => $header->product,
             'environment' => $header->environment,

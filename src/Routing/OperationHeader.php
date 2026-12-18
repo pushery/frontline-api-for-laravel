@@ -90,8 +90,9 @@ final class OperationHeader
      * not `mcp-method` that is the route's header, written as the gateway writes it, with the letter
      * at its start and each letter after a hyphen in capitals, such as `Batch-Operation`. On a route
      * whose header is `mcp-method` it is, in the gateway's order, `MCP-Protocol-Version` for a request
-     * that sends no version, sends it twice, or sends one of another form or before 2026-07-28, since a
-     * server runs the tools of an earlier version without comparing any header with the message, then
+     * that sends no version, sends it twice, or sends one of another form or before 2026-07-28, since the
+     * protocol asks a server to compare the headers with the message only from that version on, so a
+     * server may run the tools of an earlier version without comparing any of them, then
      * `Mcp-Method` for a method sent twice, then, for a method that calls, reads or gets something by
      * name, `Mcp-Name` for a name sent twice or in Base64 that does not decode, which a server may
      * decode more leniently. The gateway refuses such a request outside observe mode, and Laravel's

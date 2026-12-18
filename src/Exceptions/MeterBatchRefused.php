@@ -12,6 +12,11 @@ use InvalidArgumentException;
  * The message names the rule the entry breaks. Of the values the entry holds it names only the
  * protocol, and that only as a whole number, since an entry the package cannot read may carry
  * anything in its other fields, an address or a key included.
+ *
+ * Only the job that reads the meter stream meets it: it drops the entry and records the message as
+ * the reason, so no application has one to catch.
+ *
+ * @internal
  */
 final class MeterBatchRefused extends InvalidArgumentException
 {

@@ -9,6 +9,7 @@ use DateTimeZone;
 use JsonException;
 use Pushery\FrontlineApi\Exceptions\MeterBatchRefused;
 use Pushery\FrontlineApi\Routing\DeclaredValue;
+use Pushery\FrontlineApi\Support\Protocol;
 use stdClass;
 
 /**
@@ -22,11 +23,6 @@ use stdClass;
  */
 final readonly class MeterBatch
 {
-    /**
-     * The protocol version of the batches this package reads.
-     */
-    public const int PROTOCOL = 1;
-
     private const int LARGEST_INTEGER = 9007199254740991;
 
     private const int MOST_ENTRIES = 10000;
@@ -62,7 +58,8 @@ final readonly class MeterBatch
     public const array REASONS = ['unknown_route', 'malformed', 'unauthenticated', 'forbidden', 'rate_limited', 'overloaded'];
 
     /**
-     * The form of a gateway's name, as the schema writes it between its anchors.
+     * The form of a gateway's name, as the schemas of a meter batch and of a gateway's report write
+     * it between their anchors. The store passes over a gateway whose name is of another form.
      */
     public const string GATEWAY = '[a-z0-9][a-z0-9.-]{0,62}';
 
@@ -107,7 +104,7 @@ final readonly class MeterBatch
 
     /**
      * Reads the payload of a stream entry as a batch of the product and environment whose stream it
-     * stands in. A refusal names the rule the payload breaks, and of its values only a protocol
+     * comes from. A refusal names the rule the payload breaks, and of its values only a protocol
      * given as a whole number.
      *
      * @throws MeterBatchRefused
@@ -131,7 +128,7 @@ final readonly class MeterBatch
         $fields = self::fields($batch, self::FIELDS, 'the batch');
         $protocol = $fields['protocol'];
 
-        if ($protocol !== self::PROTOCOL) {
+        if ($protocol !== Protocol::VERSION) {
             throw MeterBatchRefused::because(is_int($protocol) ? 'the protocol '.$protocol.' is not one this package reads' : 'the protocol is not one this package reads');
         }
 

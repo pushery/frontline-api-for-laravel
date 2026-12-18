@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi;
 
+use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
@@ -11,7 +12,6 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Foundation\CachesConfiguration;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
-use Illuminate\Contracts\Translation\Loader;
 use Illuminate\Foundation\Http\Kernel as FoundationHttpKernel;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Routing\Route;
@@ -48,7 +48,6 @@ use Pushery\FrontlineApi\Routing\McpRoutes;
 use Pushery\FrontlineApi\Routing\Reason;
 use Pushery\FrontlineApi\Routing\RouteDeclaration;
 use Pushery\FrontlineApi\Sheets\SheetStore;
-use Pushery\FrontlineApi\Support\LanguageFallbackLoader;
 
 final class FrontlineApiServiceProvider extends ServiceProvider
 {
@@ -93,10 +92,6 @@ final class FrontlineApiServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigRecursivelyFrom(__DIR__.'/../config/frontline-api.php', 'frontline-api');
-
-        // A regional locale reads this package's catalog of its language, `pt-BR` from `pt`, in this package's
-        // namespace only. Registered here so it wraps the loader before the translator is built from it.
-        $this->app->extend('translation.loader', static fn (Loader $loader): Loader => new LanguageFallbackLoader($loader, 'frontline-api'));
 
         // The application's sources, from the classes its config names. A binding of its own in a
         // service provider replaces these, since application providers register after packages.
@@ -196,17 +191,18 @@ final class FrontlineApiServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->loadTranslationsFrom(__DIR__.'/../lang', 'frontline-api');
         $this->loadRoutesFrom(__DIR__.'/../routes/frontline-api.php');
 
         // The check of the gateway's signature comes first in the middleware priority, so that
         // authentication or the binding of a model never answers a request the gateway did not
-        // sign, and a request that bypasses the gateway learns nothing about the route. Right
-        // after the proxies the application trusts are set, a request the gateway signed takes its
-        // public name, scheme and client address from the gateway, so every middleware after it
-        // sees them, and then a request on the API host whose method Laravel would override is
-        // refused, since the gateway checked the method of the request line. Last of them, a request
-        // on the API host that maintenance stops gets the 503 the gateway reads as maintenance.
+        // sign, and a request that bypasses the gateway learns nothing about the route. Right after
+        // the proxies the application trusts are set, a request the gateway signed takes its public
+        // name, scheme and client address from the gateway, so every middleware after it sees them,
+        // and then a request on the API host whose method Laravel would override is refused, since
+        // the gateway checked the method of the request line. Next, a request on the API host whose
+        // method no route of its path serves gets the 404 of an unknown path rather than Laravel's
+        // 405, which would list the methods the path serves. Last of them, a request on the API
+        // host that maintenance stops gets the 503 the gateway reads as maintenance.
         $this->callAfterResolving(HttpKernel::class, static function (HttpKernel $kernel): void {
             if ($kernel instanceof FoundationHttpKernel) {
                 $kernel->setGlobalMiddleware(self::afterTrustedProxies($kernel->getGlobalMiddleware()));
@@ -223,19 +219,20 @@ final class FrontlineApiServiceProvider extends ServiceProvider
         // with ignoreMigrations(tablesExist: true). It reads the flags rather than the schema, since
         // asking the database at boot would put a query on every request.
         if (self::$runsMigrations || self::$tablesMigratedElsewhere) {
-            // The counts of a minute older than the retention go once a day. model:prune finds no
-            // model of a package by itself, so the package names its model, or the application's
-            // model in its place. While the configuration names everything a store is built from,
-            // the sheets are published every minute as the net under the events, and the meter
-            // stream is read every minute, each on one server at a time. Every task also holds its
-            // own run against a second scheduler, for at most five of its minutes, and the prune
-            // for two of its twenty-four hours.
+            // The counts of a minute older than the retention go once a day, and with them the
+            // proof of a key the job recorded as authenticated last before then. model:prune
+            // finds no model of a package by itself, so the package names its model, or the
+            // application's model in its place. While the configuration names everything a store
+            // is built from, the net that publishes the sheets runs every minute under the events,
+            // and the meter stream is read every minute, each on one server at a time. Every task
+            // also holds its own run against a second scheduler, for at most five of its minutes,
+            // and the prune for two of its twenty-four hours, and carries a name of the package.
             $this->callAfterResolving(Schedule::class, static function (Schedule $schedule, Application $app): void {
-                $schedule->command('model:prune', ['--model' => [MeterCount::model()]])->daily()->withoutOverlapping(120)->onOneServer();
+                self::named($schedule->command('model:prune', ['--model' => [MeterCount::model()]])->daily()->withoutOverlapping(120)->onOneServer(), 'frontline-api: prune the meter counts');
 
                 if (SheetStore::isConfigured($app->make(Repository::class))) {
-                    $schedule->job(new PublishEverySheet)->everyMinute()->withoutOverlapping(5)->onOneServer()->name('frontline-api: publish every sheet');
-                    $schedule->job(new IngestMeter)->everyMinute()->withoutOverlapping(5)->onOneServer()->name('frontline-api: count the meter');
+                    self::named($schedule->job(new PublishEverySheet)->everyMinute()->withoutOverlapping(5)->onOneServer(), 'frontline-api: publish every sheet');
+                    self::named($schedule->job(new IngestMeter)->everyMinute()->withoutOverlapping(5)->onOneServer(), 'frontline-api: count the meter');
                 }
             });
         }
@@ -297,7 +294,7 @@ final class FrontlineApiServiceProvider extends ServiceProvider
      * index: a host narrowing a shipped `['web', 'api']` to `['admin']` gets back
      * `['web', 'api', 'admin']` from the first and `['admin', 'api']` from the second. Both hand
      * back an entry the host removed, which on an allowlist is a security regression. Here the
-     * published list stands as written.
+     * published list replaces the shipped one whole.
      *
      * `array_is_list([])` is true, which is the behavior wanted here: an empty array is a host
      * saying "none", and descending into it could only re-introduce what it emptied.
@@ -366,14 +363,14 @@ final class FrontlineApiServiceProvider extends ServiceProvider
     {
         // Resolve publish targets through the Application contract's path methods, which answer
         // for the application this provider was registered with, rather than through the
-        // config_path()/database_path()/lang_path() helpers, which ask the global container.
+        // config_path()/database_path() helpers, which ask the global container.
         //
         // Each group carries the bare 'frontline-api' umbrella tag on top of its
         // specific one, so `vendor:publish --tag="frontline-api"` publishes every
         // resource at once — the tag convention Laravel's official package skeleton
         // establishes.
         //
-        // The umbrella covers what a host adapts by editing a file: config and lang. It has
+        // The umbrella covers what a host adapts by editing a file: the config. It has
         // two exceptions, and a package can grow into either without a warning, because
         // publishing more is not an error anywhere:
         //
@@ -392,10 +389,6 @@ final class FrontlineApiServiceProvider extends ServiceProvider
         $this->publishesMigrations([
             __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
         ], ['frontline-api', 'frontline-api-migrations']);
-
-        $this->publishes([
-            __DIR__.'/../lang' => $this->app->langPath('vendor/frontline-api'),
-        ], ['frontline-api', 'frontline-api-lang']);
     }
 
     /**
@@ -423,5 +416,21 @@ final class FrontlineApiServiceProvider extends ServiceProvider
         }
 
         return $placed ? $ordered : [...$ours, ...$ordered];
+    }
+
+    /**
+     * Gives a task the package schedules its name, for the schedule list and for
+     * `spatie/laravel-schedule-monitor`. The monitor knows a job by its class, which the name
+     * replaces, so the task takes the same name through the monitor's `monitorName` macro wherever
+     * the application registers it. The macro is called through `__call`, as `Event` declares no
+     * such method, and an application without the monitor has no macro to call.
+     */
+    private static function named(Event $event, string $name): void
+    {
+        $event->name($name);
+
+        if (Event::hasMacro('monitorName')) {
+            $event->__call('monitorName', [$name]);
+        }
     }
 }

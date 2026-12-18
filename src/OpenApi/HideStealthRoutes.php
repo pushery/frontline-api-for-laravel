@@ -27,9 +27,9 @@ use Dedoc\Scramble\Support\Generator\Tag;
  * package's operation transformer marks these operations and adds this transformer to the
  * configuration it runs under. By the time this one runs, the marked operations have named their tags
  * and referred to their schemas and responses. A tag of the document that only a removed operation
- * names goes with it, and so does a schema or a response that a removed operation referred to and
- * nothing left refers to, one that only such a schema referred to included. A schema that refers to
- * itself stays, since its own definition refers to it.
+ * names goes with it, and so does every schema and response a removed operation reaches, directly or
+ * through another, that nothing left in the document reaches: schemas that refer to themselves or to
+ * one another included.
  */
 final readonly class HideStealthRoutes implements DocumentTransformer
 {
@@ -113,35 +113,94 @@ final readonly class HideStealthRoutes implements DocumentTransformer
     }
 
     /**
-     * Drops each schema and response of the components that a removed operation referred to and
-     * nothing left in the document refers to, round after round while one goes: a schema that only a
-     * dropped one referred to goes in the round after it.
+     * Drops each schema and response of the components that the removed operations reach and the rest
+     * of the document does not. An operation reaches the components it refers to and every component
+     * those refer to in turn. The rest of the document is all of it but the components the removed
+     * operations reach, and what the rest reaches of those, directly or through one another, stays.
+     * So a schema that refers to itself goes with the removed operations, and so do schemas that
+     * refer to one another, unless something left reaches one of them.
      *
      * @param  list<Operation>  $hidden
      */
     private function dropComponents(OpenApi $document, OpenApiVersion $version, array $hidden): void
     {
         $components = $document->components;
-        $removed = implode("\n", array_map(fn (Operation $operation): string => $this->json($operation, $version), $hidden));
+        $reached = $this->reached(
+            $this->componentsOf($components, $version),
+            array_map(fn (Operation $operation): string => $this->json($operation, $version), $hidden),
+        );
 
-        do {
-            $left = $this->json($document, $version);
-            $before = count($components->schemas) + count($components->responses);
+        $rest = clone $document;
+        $rest->components = clone $components;
 
-            foreach ($components->schemas as $name => $schema) {
-                if ($this->onlyRemovedReferTo($this->reference('schemas', $name, $components, $version), $removed, $left)) {
-                    $removed .= "\n".$this->json($schema, $version);
-                    $components->removeSchema($name);
+        foreach ($reached as $component) {
+            $this->remove($rest->components, $component);
+        }
+
+        $kept = $this->reached($reached, [$this->json($rest, $version)]);
+
+        foreach (array_diff_key($reached, $kept) as $component) {
+            $this->remove($components, $component);
+        }
+    }
+
+    /**
+     * The schemas and responses of the components, each keyed by how the document refers to it.
+     *
+     * @return array<string, array{kind: 'schemas'|'responses', name: string, definition: string}>
+     */
+    private function componentsOf(Components $components, OpenApiVersion $version): array
+    {
+        $found = [];
+
+        // PHP keeps a name of digits alone, such as 404, as an integer key, so each name is read as
+        // text before it is passed on.
+        foreach (array_map(strval(...), array_keys($components->schemas)) as $name) {
+            $found[$this->reference('schemas', $name, $components, $version)] = ['kind' => 'schemas', 'name' => $name, 'definition' => $this->json($components->schemas[$name], $version)];
+        }
+
+        foreach (array_map(strval(...), array_keys($components->responses)) as $name) {
+            $found[$this->reference('responses', $name, $components, $version)] = ['kind' => 'responses', 'name' => $name, 'definition' => $this->json($components->responses[$name], $version)];
+        }
+
+        return $found;
+    }
+
+    /**
+     * The components the texts refer to, and every component those refer to in turn.
+     *
+     * @param  array<string, array{kind: 'schemas'|'responses', name: string, definition: string}>  $components
+     * @param  list<string>  $texts
+     * @return array<string, array{kind: 'schemas'|'responses', name: string, definition: string}>
+     */
+    private function reached(array $components, array $texts): array
+    {
+        $reached = [];
+
+        while (($text = array_pop($texts)) !== null) {
+            foreach ($components as $reference => $component) {
+                if (! isset($reached[$reference]) && str_contains($text, $reference)) {
+                    $reached[$reference] = $component;
+                    $texts[] = $component['definition'];
                 }
             }
+        }
 
-            foreach ($components->responses as $name => $response) {
-                if ($this->onlyRemovedReferTo($this->reference('responses', $name, $components, $version), $removed, $left)) {
-                    $removed .= "\n".$this->json($response, $version);
-                    $components->removeResponse($name);
-                }
-            }
-        } while (count($components->schemas) + count($components->responses) < $before);
+        return $reached;
+    }
+
+    /**
+     * @param  array{kind: 'schemas'|'responses', name: string, definition: string}  $component
+     */
+    private function remove(Components $components, array $component): void
+    {
+        if ($component['kind'] === 'schemas') {
+            $components->removeSchema($component['name']);
+
+            return;
+        }
+
+        $components->removeResponse($component['name']);
     }
 
     /**
@@ -151,14 +210,6 @@ final readonly class HideStealthRoutes implements DocumentTransformer
     private function reference(string $kind, string $name, Components $components, OpenApiVersion $version): string
     {
         return trim($this->json(new Reference($kind, $name, $components), $version), '{}');
-    }
-
-    /**
-     * Whether something removed refers to the component and nothing left does.
-     */
-    private function onlyRemovedReferTo(string $reference, string $removed, string $left): bool
-    {
-        return str_contains($removed, $reference) && ! str_contains($left, $reference);
     }
 
     /**

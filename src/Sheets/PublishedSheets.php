@@ -19,6 +19,11 @@ use Pushery\FrontlineApi\Support\StoredTime;
  */
 final readonly class PublishedSheets
 {
+    /**
+     * The names one statement asks for, well below the bound parameters every engine accepts.
+     */
+    private const int NAMES_PER_STATEMENT = 500;
+
     public function __construct(private DatabaseManager $database) {}
 
     /**
@@ -37,9 +42,12 @@ final readonly class PublishedSheets
 
     /**
      * The sequence of each sheet whose lifetime has not ended, by name: the sheets the gateways
-     * count, and the ones a heartbeat names.
+     * count, and the ones a heartbeat names. Each call reads the table and the clock again, so two
+     * calls can answer differently.
      *
      * @return array<string, int>
+     *
+     * @phpstan-impure
      */
     public function current(string $product, string $environment): array
     {
@@ -75,6 +83,37 @@ final readonly class PublishedSheets
         ksort($sheets, SORT_STRING);
 
         return array_values($sheets);
+    }
+
+    /**
+     * Of the names, each one under which the package published a sheet it has not withdrawn, whether
+     * the lifetime of that sheet has ended or not. A name without a record is none of them.
+     *
+     * @param  list<string>  $names
+     * @return array<string, true>
+     */
+    public function notWithdrawn(string $product, string $environment, array $names): array
+    {
+        $kept = [];
+
+        foreach (array_chunk($names, self::NAMES_PER_STATEMENT) as $chunk) {
+            $rows = $this->database->connection()->table('frontline_sheets')
+                ->where('product', $product)
+                ->where('environment', $environment)
+                ->whereIn('name', $chunk)
+                ->get(['name', 'withdrawn']);
+
+            foreach ($rows as $row) {
+                $name = $row->name ?? null;
+
+                // A boolean column answers true on PostgreSQL and 1 on SQLite and MySQL.
+                if (is_string($name) && ! in_array($row->withdrawn ?? null, [true, 1, '1'], true)) {
+                    $kept[$name] = true;
+                }
+            }
+        }
+
+        return $kept;
     }
 
     /**

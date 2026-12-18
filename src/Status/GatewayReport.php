@@ -7,6 +7,7 @@ namespace Pushery\FrontlineApi\Status;
 use DateTimeImmutable;
 use DateTimeZone;
 use JsonException;
+use Pushery\FrontlineApi\Support\Protocol;
 
 /**
  * What a gateway last reported about itself: its version, the protocol versions it reads and its
@@ -24,10 +25,23 @@ final readonly class GatewayReport
     public const array MODES = ['observe', 'enforce'];
 
     /**
+     * The members every report carries, as the schema of a report requires them. `product_sheet`,
+     * `heartbeat` and `sheets_digest` are null while a gateway holds no such sheet, and present all
+     * the same.
+     */
+    public const array MEMBERS = ['protocol', 'kind', 'product', 'environment', 'gateway', 'version', 'protocols', 'mode', 'reported_at', 'product_sheet', 'key_sheets', 'heartbeat', 'sheets_digest'];
+
+    /**
      * The form of the version a gateway reports, as the schema writes it between its anchors: `dev`,
      * or a release without the `v` of its tag.
      */
     public const string VERSION = '(?:dev|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z.-]{1,32})?)';
+
+    /**
+     * The form of the digest a gateway reports over the sheets it counts, as the schema writes it
+     * between its anchors.
+     */
+    public const string DIGEST = 'sha256:[0-9a-f]{64}';
 
     /**
      * @param  list<int>  $protocols
@@ -47,7 +61,9 @@ final readonly class GatewayReport
 
     /**
      * Reads the report a gateway wrote for the product and environment, or null for one that is no
-     * report of version 1 of the protocol about this gateway, product and environment.
+     * report in the version of the protocol this package reads about this gateway, product and
+     * environment. A report that lacks one of MEMBERS is none, and one with a member this package
+     * does not know is read past it.
      */
     public static function read(string $gateway, string $json, string $product, string $environment): ?self
     {
@@ -58,7 +74,8 @@ final readonly class GatewayReport
         }
 
         if (! is_array($report)
-            || ($report['protocol'] ?? null) !== 1
+            || array_diff(self::MEMBERS, array_keys($report)) !== []
+            || ($report['protocol'] ?? null) !== Protocol::VERSION
             || ($report['kind'] ?? null) !== 'gateway_report'
             || ($report['product'] ?? null) !== $product
             || ($report['environment'] ?? null) !== $environment
@@ -85,7 +102,7 @@ final readonly class GatewayReport
             || ($productSheet !== null && (! is_int($sequence) || $sequence < 1))
             || ($heartbeat !== null && (! is_int($heartbeatSequence) || $heartbeatSequence < 1))
             || ! is_int($keySheets) || $keySheets < 0
-            || ($digest !== null && (! is_string($digest) || preg_match('/\Asha256:[0-9a-f]{64}\z/', $digest) !== 1))) {
+            || ($digest !== null && (! is_string($digest) || preg_match('/\A'.self::DIGEST.'\z/', $digest) !== 1))) {
             return null;
         }
 

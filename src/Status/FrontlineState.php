@@ -7,6 +7,7 @@ namespace Pushery\FrontlineApi\Status;
 use DateTimeImmutable;
 use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Redis\Factory as RedisFactory;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Date;
 use Pushery\FrontlineApi\Exceptions\StoreNotUsable;
 use Pushery\FrontlineApi\Meter\MeterStream;
@@ -44,12 +45,13 @@ final readonly class FrontlineState
     ) {}
 
     /**
-     * Reads the state of the product and environment the configuration names, refused as
-     * SheetStore::fromConfig() refuses: while the store connection, the product or the environment
-     * is missing or of another form than the protocol writes, and for a connection that puts a prefix
-     * before its keys or selects a database other than 0.
+     * Reads the state of the product and environment the configuration names, refused wherever
+     * SheetStore::fromConfig() refuses the store the configuration names. The database is read
+     * before and after the store, and a database that does not answer or lacks a table of the
+     * package throws its own exception.
      *
      * @throws StoreNotUsable
+     * @throws QueryException
      */
     public static function read(Repository $config, RedisFactory $redis, PublishedSheets $published): self
     {

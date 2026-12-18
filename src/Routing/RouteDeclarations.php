@@ -14,15 +14,19 @@ use Pushery\FrontlineApi\Contracts\TierSource;
 use Pushery\FrontlineApi\Exceptions\InvalidRouteDeclaration;
 use Pushery\FrontlineApi\Exceptions\SourceNotRegistered;
 use Pushery\FrontlineApi\Http\Middleware\VerifyFrontlineSignature;
+use Pushery\FrontlineApi\Support\EnvValue;
 use Pushery\FrontlineApi\Support\SheetValue;
 
 /**
  * Every route on the API host, each with its resolved declaration, in the order Laravel matches them,
  * which is the order of the routes in the product sheet: the gateway takes the first that matches.
  *
- * The API host is `frontline-api.host`. A route without a domain answers on every host, and the
- * gateway refuses it on the API host as an unknown route, so it is neither read nor listed. The
- * gateway's own health probe is left out as well.
+ * The API host is the one `frontline-api.host` names, as ApiHost reads it, and a route is on it when
+ * its domain is that host in upper or lower case, as Laravel matches it. A route without a domain answers on
+ * every host, and the gateway refuses it on the API host as an unknown route, so it is neither read
+ * nor listed. The gateway's own health probe is left out as well. Off the API host, problems() names
+ * only a route that runs the check of the gateway's signature, since the gateway does not know such a
+ * route.
  *
  * @internal
  */
@@ -32,6 +36,12 @@ final readonly class RouteDeclarations
      * The name of the route the gateway's health probe calls.
      */
     public const string HEALTH_ROUTE = 'frontline.health';
+
+    /**
+     * The start of the route names the gateway keeps for its own requests. The gateway refuses a
+     * product sheet with a route whose name starts with it.
+     */
+    public const string RESERVED_ROUTE_PREFIX = 'frontline.';
 
     /**
      * The settings that write a whole number into the product sheet, each with the least and the
@@ -46,7 +56,41 @@ final readonly class RouteDeclarations
         'frontline-api.declaration.stream_timeout_seconds' => [1, RouteChecks::LONGEST_TIMEOUT_SECONDS],
     ];
 
+    /**
+     * The start of every refusal that rests on a missing API host, so each names the setting
+     * rather than a route it cannot see.
+     */
+    public const string NO_HOST = 'frontline-api.host (FRONTLINE_API_HOST) names no API host';
+
+    /**
+     * The body limit of a route in bytes where `frontline-api.declaration.max_body_bytes` holds no
+     * whole number, the default of the shipped config file.
+     */
+    public const int DEFAULT_MAX_BODY_BYTES = 1048576;
+
+    /**
+     * The timeout of a route in seconds where `frontline-api.declaration.timeout_seconds` holds no
+     * whole number, the default of the shipped config file.
+     */
+    public const int DEFAULT_TIMEOUT_SECONDS = 30;
+
+    /**
+     * The timeout of a stream in seconds where `frontline-api.declaration.stream_timeout_seconds`
+     * holds no whole number, the default of the shipped config file.
+     */
+    public const int DEFAULT_STREAM_TIMEOUT_SECONDS = 300;
+
     public function __construct(private Router $router, private Repository $config) {}
+
+    /**
+     * The API host `frontline-api.host` names, or null while it names none or holds a value of another
+     * form. Without one no route is on the API host, so a caller that would conclude a route is
+     * missing asks here first.
+     */
+    public function host(): ?string
+    {
+        return ApiHost::in($this->config);
+    }
 
     /**
      * The routes on the API host, the health probe left out.
@@ -75,13 +119,21 @@ final readonly class RouteDeclarations
      */
     private function onTheApiHost(): array
     {
-        $host = $this->config->get('frontline-api.host');
+        $host = $this->host();
 
-        if (! is_string($host) || $host === '') {
+        if ($host === null) {
             return [];
         }
 
-        return array_filter($this->router->getRoutes()->getRoutes(), static fn (Route $route): bool => $route->getDomain() === $host);
+        return array_filter($this->router->getRoutes()->getRoutes(), static fn (Route $route): bool => self::onHost($route, $host));
+    }
+
+    /**
+     * Whether the domain of the route is the host in upper or lower case, as Laravel matches it.
+     */
+    private static function onHost(Route $route, string $host): bool
+    {
+        return strtolower((string) $route->getDomain()) === $host;
     }
 
     /**
@@ -106,23 +158,23 @@ final readonly class RouteDeclarations
     }
 
     /**
-     * One line per problem of the routes on the API host, or an empty list: no API host, or no
-     * route on it, a setting that would write a number into the product sheet the gateway does not
-     * take, a declaration that cannot be read, a config entry that names no route, what the gateway
-     * refuses in a route or in the routes of a product sheet as a whole, a constraint that takes a
-     * `/`, a checked route that asks for no ability or for one the ability catalog does not name, a
-     * limit class the tiers do not name, a route that does not run the check of the gateway's
-     * signature before its other middleware, and tiers that cannot be read or that the gateway
-     * would refuse.
+     * One line per problem of the routes, or an empty list: no API host, or no route on it, a
+     * setting that would write a number into the product sheet the gateway does not take, a
+     * declaration that cannot be read, a config entry that names no route, what the gateway refuses
+     * in a route or in the routes of a product sheet as a whole, a constraint that takes a `/`, a
+     * checked route that asks for no ability or for one the ability catalog does not name, a limit
+     * class the tiers do not name, a route on the API host that does not run the check of the
+     * gateway's signature before its other middleware, a route off the API host that runs it, and
+     * tiers that cannot be read or that the gateway would refuse.
      *
      * @return list<string>
      */
     public function problems(): array
     {
-        $host = $this->config->get('frontline-api.host');
+        $host = $this->host();
 
-        if (! is_string($host) || $host === '') {
-            return ['frontline-api.host (FRONTLINE_API_HOST) names no API host, so no route on it can be checked.'];
+        if ($host === null) {
+            return [self::NO_HOST.', so no route on it can be checked.'];
         }
 
         $routes = $this->routes();
@@ -159,7 +211,37 @@ final readonly class RouteDeclarations
             $problems = [...$problems, ...RouteChecks::refusals($declaration), ...RouteChecks::unreachable($declaration), ...$this->keyProblems($declaration, $abilities, $classes)];
         }
 
-        return [...$problems, ...$entrances, ...$tierProblems, ...self::conflicts($declarations)];
+        return [...$problems, ...$entrances, ...$this->checkedOffTheApiHost($host), ...$tierProblems, ...self::conflicts($declarations)];
+    }
+
+    /**
+     * One line for each route that runs the check of the gateway's signature without being on the
+     * API host, whether it has no domain or another one. Only the routes on the API host go into the
+     * product sheet, so the gateway does not know such a route, and in enforce mode it never forwards
+     * a request for it. A route there without the check is left alone.
+     *
+     * @return list<string>
+     */
+    private function checkedOffTheApiHost(string $host): array
+    {
+        $problems = [];
+
+        foreach ($this->router->getRoutes()->getRoutes() as $route) {
+            $domain = $route->getDomain();
+
+            if (self::onHost($route, $host) || array_filter($this->middlewareOf($route), $this->isTheCheckEntry(...)) === []) {
+                continue;
+            }
+
+            $name = (string) $route->getName();
+            $served = implode(', ', array_map(strtoupper(...), $route->methods())).' /'.ltrim($route->uri(), '/');
+            $subject = $name === '' ? 'The route '.$served : 'The route "'.$name.'" ('.$served.')';
+            $where = $domain === null || $domain === '' ? 'without a domain' : 'on the host '.$domain;
+
+            $problems[] = $subject.' runs VerifyFrontlineSignature '.$where.', but only the routes on the API host '.$host.' go into the product sheet, so the gateway does not know it. Put the route on the API host with Route::domain(), or take the check off it.';
+        }
+
+        return $problems;
     }
 
     /**
@@ -234,10 +316,10 @@ final readonly class RouteDeclarations
 
     /**
      * What the gateway refuses in the routes of a product sheet as a whole, one line each: a name
-     * given to two routes, a name in the `frontline.` space the gateway keeps for its own requests,
-     * and two routes that serve one method with one pattern, whatever their constraints. Laravel
-     * keeps one route per method and pattern, so the second replaces the first for the methods they
-     * share, while the gateway would take the first.
+     * given to two routes, a name that starts with `RESERVED_ROUTE_PREFIX`, which the gateway keeps
+     * for its own requests, and two routes that serve one method with one pattern, whatever their
+     * constraints. Laravel keeps one route per method and pattern, so the second replaces the first
+     * for the methods they share, while the gateway would take the first.
      *
      * @param  list<RouteDeclaration>  $declarations
      * @return list<string>
@@ -256,8 +338,8 @@ final readonly class RouteDeclarations
 
             $seen[$entry['name']] = true;
 
-            if (str_starts_with($entry['name'], 'frontline.')) {
-                $conflicts[] = 'The route "'.$entry['name'].'" takes a name the gateway keeps for its own requests, which start with "frontline.".';
+            if (str_starts_with($entry['name'], self::RESERVED_ROUTE_PREFIX)) {
+                $conflicts[] = 'The route "'.$entry['name'].'" takes a name the gateway keeps for its own requests, which start with "'.self::RESERVED_ROUTE_PREFIX.'".';
             }
 
             foreach (array_slice($declarations, 0, $index) as $earlier) {
@@ -291,7 +373,7 @@ final readonly class RouteDeclarations
         $problems = [];
 
         if ($entry['ability'] === null && ! $declaration->anyAbility) {
-            $problems[] = RouteChecks::line($declaration, 'asks a key for no ability. Name one in its ability middleware, or declare anyAbility: true for a route every valid key may call');
+            $problems[] = RouteChecks::line($declaration, 'asks a key for no ability. Name one in its ability middleware, or declare anyAbility: true for a route that needs none');
         }
 
         if ($entry['ability'] !== null && ! in_array($entry['ability'], $abilities, true)) {
@@ -315,7 +397,8 @@ final readonly class RouteDeclarations
 
     /**
      * The limit classes every tier names, or null while the tiers cannot be read, and a line for
-     * each reason the gateway would refuse the tiers.
+     * each reason the tiers cannot go into a product sheet: no tier, tiers that name different limit
+     * classes, and a tier named more than once.
      *
      * @return array{list<string>|null, list<string>}
      */
@@ -334,6 +417,7 @@ final readonly class RouteDeclarations
         }
 
         $sets = [];
+        $names = [];
 
         foreach ($tiers as $tier) {
             $set = [];
@@ -344,19 +428,27 @@ final readonly class RouteDeclarations
 
             sort($set);
             $sets[] = $set;
+            $names[] = $tier->name;
         }
 
-        $classes = array_values(array_intersect(...$sets));
+        $problems = [];
 
-        return [$classes, count(array_unique(array_map(static fn (array $set): string => implode(',', $set), $sets))) > 1
-            ? ['The tiers do not all name the same limit classes, and the gateway takes no product sheet unless they do.']
-            : []];
+        if (count(array_unique(array_map(static fn (array $set): string => implode(',', $set), $sets))) > 1) {
+            $problems[] = 'The tiers do not all name the same limit classes, and the gateway takes no product sheet unless they do.';
+        }
+
+        foreach (array_unique(array_diff_key($names, array_unique($names))) as $name) {
+            $problems[] = 'The tier source names the tier "'.$name.'" more than once, where a product sheet holds each tier once.';
+        }
+
+        return [array_values(array_intersect(...$sets)), $problems];
     }
 
     /**
-     * The longest timeout of the routes on the API host: the window the gateway gives a request that
-     * matches no route of its product sheet. A route whose declaration cannot be read is no route of
-     * the sheet, and the default timeout stands in while no route resolves.
+     * The longest timeout of the routes on the API host: the window the gateway gives a request it
+     * forwards in observe mode despite a refusal, one that matches no route of its product sheet
+     * among them. A route whose declaration cannot be read is no route of the sheet, and the default
+     * timeout stands in while no route resolves.
      */
     public function longestTimeout(): int
     {
@@ -426,17 +518,20 @@ final readonly class RouteDeclarations
     }
 
     /**
+     * The defaults of a declaration. The default limit class is read by the rule the config file
+     * applies to `FRONTLINE_API_DECLARATION_LIMIT_CLASS`: trimmed, in lower case, and none in another
+     * form, since a value can reach the configuration past that check, as a literal in a published
+     * file or one set while the application runs.
+     *
      * @return array{limit_class: string|null, max_body_bytes: int, timeout_seconds: int, stream_timeout_seconds: int}
      */
     private function defaults(): array
     {
-        $limitClass = $this->config->get('frontline-api.declaration.limit_class');
-
         return [
-            'limit_class' => is_string($limitClass) ? $limitClass : null,
-            'max_body_bytes' => $this->integer('frontline-api.declaration.max_body_bytes', 1048576),
-            'timeout_seconds' => $this->integer('frontline-api.declaration.timeout_seconds', 30),
-            'stream_timeout_seconds' => $this->integer('frontline-api.declaration.stream_timeout_seconds', 300),
+            'limit_class' => EnvValue::matching($this->config->get('frontline-api.declaration.limit_class'), DeclaredValue::LIMIT_CLASS),
+            'max_body_bytes' => $this->integer('frontline-api.declaration.max_body_bytes', self::DEFAULT_MAX_BODY_BYTES),
+            'timeout_seconds' => $this->integer('frontline-api.declaration.timeout_seconds', self::DEFAULT_TIMEOUT_SECONDS),
+            'stream_timeout_seconds' => $this->integer('frontline-api.declaration.stream_timeout_seconds', self::DEFAULT_STREAM_TIMEOUT_SECONDS),
         ];
     }
 

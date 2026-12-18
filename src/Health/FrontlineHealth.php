@@ -10,6 +10,10 @@ use Illuminate\Contracts\Config\Repository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Redis\Factory as RedisFactory;
+use Illuminate\Database\QueryException;
+use Pushery\FrontlineApi\Contracts\KeySource;
+use Pushery\FrontlineApi\Contracts\TierSource;
+use Pushery\FrontlineApi\Exceptions\SourceNotRegistered;
 use Pushery\FrontlineApi\Exceptions\StoreNotUsable;
 use Pushery\FrontlineApi\Http\GatewaySignature;
 use Pushery\FrontlineApi\Http\Middleware\TrustGateway;
@@ -18,6 +22,7 @@ use Pushery\FrontlineApi\Sheets\KeySheet;
 use Pushery\FrontlineApi\Sheets\PublishedSheets;
 use Pushery\FrontlineApi\Sheets\SheetStore;
 use Pushery\FrontlineApi\Status\FrontlineState;
+use Pushery\FrontlineApi\Status\GatewayReport;
 use Pushery\FrontlineApi\Support\Quantity;
 
 /**
@@ -62,6 +67,10 @@ final readonly class FrontlineHealth
     /**
      * Reads the state and judges it.
      *
+     * While the configuration names no store the package can use, or the database does not
+     * answer or lacks a table of the package, `sheets` and `meter` fail with a line that says what
+     * to do, and `signature`, which reads the configuration alone, is judged as always.
+     *
      * @return list<HealthResult>
      */
     public function check(): array
@@ -74,6 +83,14 @@ final readonly class FrontlineHealth
                 new HealthResult('meter', HealthStatus::Failed, $notUsable->getMessage()),
                 $this->signature(),
             ];
+        } catch (QueryException) {
+            // The exception's own text names the connection and the query, and a health page may be
+            // public, so the line leaves it out; frontline:status prints it.
+            return [
+                new HealthResult('sheets', HealthStatus::Failed, 'The database could not be read, so the published sheets are unknown. Check the database connection, or run php artisan migrate where the tables of the package are missing; php artisan frontline:status names the reason.'),
+                new HealthResult('meter', HealthStatus::Failed, 'The database could not be read, so the reading of the meter stream is unknown. Check the database connection, or run php artisan migrate where the tables of the package are missing; php artisan frontline:status names the reason.'),
+                $this->signature(),
+            ];
         }
 
         return $this->judge($state);
@@ -84,7 +101,26 @@ final readonly class FrontlineHealth
      */
     public function judge(FrontlineState $state): array
     {
-        return [$this->sheets($state), $this->meter($state), $this->signature()];
+        return [$this->missingSource() ?? $this->sheets($state), $this->meter($state), $this->signature()];
+    }
+
+    /**
+     * The failure of `sheets` while the application has registered no key source or no tier
+     * source, with the setting to set. No key sheet goes out without the one and no product sheet
+     * without the other, while the sheets that do go out could otherwise make the check answer ok.
+     */
+    private function missingSource(): ?HealthResult
+    {
+        foreach ([KeySource::class, TierSource::class] as $source) {
+            try {
+                $this->container->make($source);
+                // @phpstan-ignore catch.neverThrown (the binding of a source throws this through make(), which declares only BindingResolutionException)
+            } catch (SourceNotRegistered $missing) {
+                return new HealthResult('sheets', HealthStatus::Failed, $missing->getMessage());
+            }
+        }
+
+        return null;
     }
 
     public function sheets(FrontlineState $state): HealthResult
@@ -103,9 +139,17 @@ final readonly class FrontlineHealth
         }
 
         foreach ($state->sheets as $sheet) {
-            if ($sheet['refused_at'] instanceof DateTimeImmutable) {
-                return new HealthResult('sheets', HealthStatus::Failed, 'The sheet "'.$sheet['name'].'" could not go out anew at '.$this->utc($sheet['refused_at']).', and the gateways keep the one published at '.$this->utc($sheet['published_at']).', '.$this->missedWhileKept($sheet['name']).' '.($sheet['refused_reason'] ?? ''));
+            if (! $sheet['refused_at'] instanceof DateTimeImmutable) {
+                continue;
             }
+
+            // An expired sheet that withdraws a scope is due for removal, so its refusal is one of
+            // the removal, and the gateways count its copy as expired at every start until it goes.
+            if ($sheet['withdrawn'] && $sheet['expires_at']->getTimestamp() <= $state->now->getTimestamp()) {
+                return new HealthResult('sheets', HealthStatus::Failed, 'The sheet "'.$sheet['name'].'" withdrew its scope and ended its lifetime at '.$this->utc($sheet['expires_at']).', and could not be removed at '.$this->utc($sheet['refused_at']).'. '.($sheet['refused_reason'] ?? ''));
+            }
+
+            return new HealthResult('sheets', HealthStatus::Failed, 'The sheet "'.$sheet['name'].'" could not go out anew at '.$this->utc($sheet['refused_at']).', and the gateways keep the one published at '.$this->utc($sheet['published_at']).', '.($sheet['withdrawn'] ? 'which withdraws its scope.' : $this->missedWhileKept($sheet['name'])).' '.($sheet['refused_reason'] ?? ''));
         }
 
         $newest = null;
@@ -128,7 +172,7 @@ final readonly class FrontlineHealth
 
         foreach ($state->gateways as $report) {
             if ($report->sheetsDigest !== $digest && $report->reportedAt->getTimestamp() - ($newest?->getTimestamp() ?? 0) >= self::GATEWAY_GRACE_SECONDS) {
-                return new HealthResult('sheets', HealthStatus::Failed, 'The gateway "'.$report->gateway.'" holds other sheets than the ones published: product sheet '.($report->productSheet ?? 'none').' where '.$current['product'].' is current. Check that it reaches the store.');
+                return new HealthResult('sheets', HealthStatus::Failed, 'The gateway "'.$report->gateway.'" holds other sheets than the ones published: '.$this->heldOtherwise($report, $current['product'], count($current) - 1).' A gateway that reports reaches the store, so it most likely refused them: its log names each sheet it refused with the error, and its frontline_sheet_failures_total counts the refusals by reason, such as unknown_key for a sheet signed with a key whose label it does not know, other_product or other_environment for a gateway set to another product or environment, and future for a sheet issued more than five minutes ahead of its clock, as when the clock of the server that publishes runs ahead.');
             }
         }
 
@@ -270,6 +314,23 @@ final readonly class FrontlineHealth
             'product' => 'without the routes blocked and the routes and tiers changed since then.',
             default => 'in which a key revoked since then still works.',
         };
+    }
+
+    /**
+     * Which of the sheets a gateway holds differ from the ones published: the product sheet when its
+     * sequence differs, and otherwise the key sheets, which a report counts without naming them.
+     */
+    private function heldOtherwise(GatewayReport $report, int $product, int $keySheets): string
+    {
+        if ($report->productSheet !== $product) {
+            return 'product sheet '.($report->productSheet ?? 'none').' where '.$product.' is current.';
+        }
+
+        if ($report->keySheets !== $keySheets) {
+            return 'its product sheet is current, but it holds '.Quantity::of($report->keySheets, 'key sheet', 'key sheets').' where '.$keySheets.' '.($keySheets === 1 ? 'is' : 'are').' current.';
+        }
+
+        return 'its product sheet is current, but at least one of its key sheets is not the one published.';
     }
 
     /**

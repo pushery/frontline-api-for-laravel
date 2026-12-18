@@ -16,7 +16,8 @@ final readonly class Tier
     public string $name;
 
     /**
-     * 0 to 9; under overload the gateway refuses requests of the lower priority first.
+     * 0 to 9: the order in which the gateway will refuse requests under overload, the lower
+     * priority first, once it refuses by tier. Until then it refuses every tier alike.
      */
     public int $priority;
 
@@ -29,6 +30,8 @@ final readonly class Tier
 
     /**
      * @param  string  $name  a lower-case letter followed by up to 31 characters of a-z, 0-9 and `_`
+     *
+     * @throws InvalidSheetValue when the name is of another form, the priority lies outside 0 to 9, or the tier names no limit class or one twice
      */
     public function __construct(string $name, int $priority, ClassLimits ...$limits)
     {
