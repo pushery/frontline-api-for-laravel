@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Pushery\FrontlineApi\Keys;
 
+use Closure;
 use Illuminate\Http\Request;
 use Pushery\FrontlineApi\Exceptions\InvalidHouseKey;
 use SensitiveParameter;
@@ -17,7 +18,7 @@ use SensitiveParameter;
  * The application shows a new key once and keeps its fingerprint, its identifier and its tenant,
  * never the key itself. The key sheet lists the key by the same fingerprint.
  */
-final readonly class HouseKey
+final class HouseKey
 {
     /**
      * The length of the longest key of the format, in bytes.
@@ -40,30 +41,69 @@ final readonly class HouseKey
     private const string CHECKSUM_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 
     /**
+     * The callback that draws the identifier and the secret of the keys `issue()` gives, or null while
+     * `random_int()` draws them.
+     *
+     * @var (Closure(string, string, string|null): array{string, string})|null
+     */
+    private static ?Closure $drawer = null;
+
+    /**
      * @param  string  $value  the whole key, to be shown once and never stored
      * @param  string|null  $tenant  the tenant part, or null for a key without one
      * @param  string  $fingerprint  `sha256:` and the SHA-256 of the whole key in lower-case hex
      */
     private function __construct(
-        public string $value,
-        public string $product,
-        public string $environment,
-        public ?string $tenant,
-        public string $id,
-        public string $fingerprint,
+        public readonly string $value,
+        public readonly string $product,
+        public readonly string $environment,
+        public readonly ?string $tenant,
+        public readonly string $id,
+        public readonly string $fingerprint,
     ) {}
 
     /**
      * A new key for the product and environment, and for the tenant unless it is null. Each character
-     * of the identifier and of the secret is drawn uniformly from its alphabet with `random_int()`.
-     * Whether the identifier is already taken in its key sheet is for the caller to check where it
-     * stores the key, and to draw a new key when it is.
+     * of the identifier and of the secret is drawn uniformly from its alphabet with `random_int()`,
+     * unless `drawUsing()` has handed the drawing to a callback. Whether the identifier is already
+     * taken in its key sheet is for the caller to check where it stores the key, and to draw a new key
+     * when it is.
      *
-     * @throws InvalidHouseKey when the product, the environment or the tenant is not of the form the format allows
+     * @throws InvalidHouseKey when a part of the key is not of the form the format allows
      */
     public static function issue(string $product, string $environment, ?string $tenant = null): self
     {
+        $drawer = self::$drawer;
+
+        if ($drawer instanceof Closure) {
+            [$id, $secret] = $drawer($product, $environment, $tenant);
+
+            return self::compose($product, $environment, $tenant, $id, $secret);
+        }
+
         return self::compose($product, $environment, $tenant, self::draw(self::ID_CHARACTERS, 12), self::draw(self::SECRET_CHARACTERS, 43));
+    }
+
+    /**
+     * Hand the drawing of the identifier and the secret of every key `issue()` gives to the callback,
+     * until `drawNormally()` is called. The callback receives the product, the environment and the
+     * tenant of the key and returns its identifier and its secret, and `issue()` composes the key from
+     * them as `compose()` does, refusing a part the format does not allow. It is meant for a test that
+     * needs to know the key the application issues, an identifier that is already taken included.
+     *
+     * @param  Closure(string, string, string|null): array{string, string}  $draw
+     */
+    public static function drawUsing(Closure $draw): void
+    {
+        self::$drawer = $draw;
+    }
+
+    /**
+     * Draw the identifier and the secret of every key `issue()` gives with `random_int()` again.
+     */
+    public static function drawNormally(): void
+    {
+        self::$drawer = null;
     }
 
     /**
@@ -140,8 +180,8 @@ final readonly class HouseKey
 
     /**
      * The credential of the request as the gateway reads it: exactly one `Authorization` header with
-     * the scheme `Bearer` in any case, one space and a key of at least one character. Anything else
-     * is null, the scheme and its space with nothing after them included. Laravel's
+     * the scheme `Bearer`, whatever its letter case, one space and a key of at least one character.
+     * Anything else is null, the scheme and its space with nothing after them included. Laravel's
      * `bearerToken()` also takes `Basic x, Bearer <key>`, which the gateway refuses.
      */
     public static function bearerFrom(Request $request): ?string

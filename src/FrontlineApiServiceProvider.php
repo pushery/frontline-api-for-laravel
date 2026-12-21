@@ -65,7 +65,7 @@ final class FrontlineApiServiceProvider extends ServiceProvider
 
     /**
      * Whether the bundled migrations are registered automatically. Disable with
-     * self::ignoreMigrations() to publish and manage them in the host app instead.
+     * self::ignoreMigrations() to keep the tables in migrations of the host app instead.
      */
     public static bool $runsMigrations = true;
 
@@ -78,9 +78,9 @@ final class FrontlineApiServiceProvider extends ServiceProvider
     public static bool $tablesMigratedElsewhere = false;
 
     /**
-     * Stops registering the bundled migrations. An application that publishes them and migrates the
-     * copy passes tablesExist: true, so the sheets, the heartbeat, the meter and the prune stay on
-     * the schedule.
+     * Stops registering the bundled migrations. An application that copies them into its own
+     * migrations and migrates the copy passes tablesExist: true, so the sheets, the heartbeat, the
+     * meter and the prune stay on the schedule.
      */
     public static function ignoreMigrations(bool $tablesExist = false): void
     {
@@ -370,25 +370,19 @@ final class FrontlineApiServiceProvider extends ServiceProvider
         // resource at once — the tag convention Laravel's official package skeleton
         // establishes.
         //
-        // The umbrella covers what a host adapts by editing a file: the config. It has
-        // two exceptions, and a package can grow into either without a warning, because
-        // publishing more is not an error anywhere:
+        // The umbrella covers what a host adapts by editing a file: the config. The migrations
+        // have no group: they run from the package, and a published copy would run beside the
+        // file the package registers. A host that keeps the tables in migrations of its own calls
+        // ignoreMigrations(tablesExist: true) and copies the files from the package.
         //
-        //   * Migration tags split per opt-in layer. A published migration runs. A package
-        //     that separates its migration tags does so that a host which enabled one layer
-        //     never creates the other layers' tables. One umbrella command would undo that,
-        //     and the damage would show at the host's next `php artisan migrate`, not at
-        //     publish time. With a single migration group, as here, the umbrella may carry it.
-        //   * Tags that write to the same destination and exclude each other, such as two
-        //     variants of one view set of which the host picks one. Under a common tag the
-        //     registration order decides which survives, and the result is undefined.
+        // Tags that write to the same destination and exclude each other stay out of the
+        // umbrella, such as two variants of one view set of which the host picks one. Under a
+        // common tag the registration order decides which survives, and the result is
+        // undefined. A package can grow into that without a warning, because publishing more
+        // is not an error anywhere.
         $this->publishes([
             __DIR__.'/../config/frontline-api.php' => $this->app->configPath('frontline-api.php'),
         ], ['frontline-api', 'frontline-api-config']);
-
-        $this->publishesMigrations([
-            __DIR__.'/../database/migrations' => $this->app->databasePath('migrations'),
-        ], ['frontline-api', 'frontline-api-migrations']);
     }
 
     /**
