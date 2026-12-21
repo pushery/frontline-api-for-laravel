@@ -4,6 +4,22 @@ All notable changes to `pushery/frontline-api-for-laravel` are documented here. 
 
 A release carries only the sections that have an entry, in this order: `### ⚠️ Breaking`, `### ✨ Added`, `### 🔧 Changed`, `### ⚡ Performance`, `### 🐛 Fixed`, `### 🔒 Security`, `### 🧹 Deprecated`, `### 🗑️ Removed` and `### 📚 Documentation`.
 
+## [0.3.0] - 2026-12-21
+
+### ⚠️ Breaking
+
+- **The migrations run from the package, and no tag publishes them.** The tag `frontline-api-migrations` is gone, and the umbrella tag `frontline-api` publishes the configuration file alone. `php artisan vendor:publish --tag=frontline-api-migrations` reports that there is nothing to publish and writes no file. An application that runs the migrations from the package notices nothing. One that keeps the tables in migrations of its own calls `FrontlineApiServiceProvider::ignoreMigrations(tablesExist: true)` as before and copies the files from `vendor/pushery/frontline-api-for-laravel/database/migrations` under their own names, as the configuration page describes.
+
+  **Upgrade:** an application that published the migrations with the tag keeps its copies. It copies each migration a later release adds from `vendor/pushery/frontline-api-for-laravel/database/migrations` into `database/migrations`, renamed to start with the current date so that it runs after the copies it has, and runs `php artisan migrate`. A deploy script that publishes the tag can drop the call.
+
+### ✨ Added
+
+- **`HouseKey::drawUsing()` lets a test decide which id and secret `HouseKey::issue()` draws.** The callback receives the product, the environment and the tenant of each key and returns its id and its secret, and `issue()` composes the key from them as `HouseKey::compose()` does, refusing a part the format does not allow. `HouseKey::drawNormally()` draws with `random_int()` again. A test that hands the code under test an id that is already taken no longer composes the key itself in place of that code.
+
+### 📚 Documentation
+
+- **The page on caching says which headers a bypassed route keeps.** It said that a bypassed route keeps every header the application sets. The gateway sets no `CDN-Cache-Control` of its own there and keeps the cache headers the application sets, but from every response, bypassed or not, it removes each header that starts with `Frontline-`, Laravel's own limit headers, `X-Powered-By` and `Server`. The page now says both.
+
 ## [0.2.0] - 2026-12-18
 
 ### ⚠️ Breaking
@@ -234,7 +250,8 @@ A release carries only the sections that have an entry, in this order: `### ⚠�
 - **The gateway.** The requirements and the Boost skill name the Frontline API gateway, which runs as a separate service in front of the API host and is not publicly available yet.
 - **The quick start.** The README's usage section names every setting a first publication needs in `config/frontline-api.php`: the product, its environment, the API host, the Redis connection, the disk for the copies, and the classes the keys and tiers come from. It also says that the scheduler and a queue worker have to run.
 
-[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/pushery/frontline-api-for-laravel/releases/tag/v0.1.0

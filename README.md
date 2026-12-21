@@ -64,35 +64,27 @@ php artisan vendor:publish --tag=frontline-api-config
 
 This writes `config/frontline-api.php`, where every option is documented inline.
 
-`php artisan migrate` runs the package's migrations from the package as they are. To keep
-them in your application instead, decide before your first `php artisan migrate`: call
+`php artisan vendor:publish --tag=frontline-api`, the umbrella tag, publishes the same file: the
+configuration is the one group the package publishes.
+
+`php artisan migrate` runs the package's migrations from the package as they are, and the
+migrations of a later release with the next `php artisan migrate`. No publish tag copies them.
+
+To keep the tables in migrations of your own instead, call
 `\Pushery\FrontlineApi\FrontlineApiServiceProvider::ignoreMigrations(tablesExist: true)` in the `register` method
-of your `AppServiceProvider` first, then publish and run them:
-
-```bash
-php artisan vendor:publish --tag=frontline-api-migrations
-php artisan migrate
-```
-
-Without that call both copies stay registered. With Laravel's default configuration the
-published one runs under a new name after the package's own file has created the table, finds
-the table and leaves it as it is, so a change you make in the copy never reaches the table. The
-same goes for `--tag=frontline-api`, which publishes every resource at once, the migrations
-included.
+of your `AppServiceProvider`, and copy the files from
+`vendor/pushery/frontline-api-for-laravel/database/migrations` into `database/migrations` under
+their own names. Where `php artisan migrate` has already run the migrations from the package, the
+`migrations` table knows them by those names, so `migrate` leaves the copies alone. The release
+notes name each migration a later release adds: copy that file the same way, then run
+`php artisan migrate`. An application that published the migrations with the tag of an earlier
+release keeps those copies, which carry the date of that publish, and copies a later migration
+renamed to start with today's date, so that it runs after them.
 
 `tablesExist: true` tells the package that your application migrates its tables, so its schedule
 stays: every minute the heartbeat and each sheet that changed go out and the meter is counted, and
 once a day the counts older than the retention are pruned.
 `ignoreMigrations()` alone declines the tables and takes all of that off the schedule.
-
-Publish the migrations once. The release notes name each migration a later release adds: copy
-that file from `vendor/pushery/frontline-api-for-laravel/database/migrations` into
-`database/migrations`, renamed to start with today's date so it runs after the copies you have,
-then run `php artisan migrate`. Publishing the tag again writes every migration a second time under a
-new date, and `migrate` runs each copy as a new migration over the tables the original
-created. If `php artisan migrate` has already run them from the package, copy the files from
-that directory under their own names instead of publishing them: the `migrations` table knows
-them by those names, so `migrate` leaves them alone.
 
 ## Usage
 

@@ -43,46 +43,28 @@ php artisan vendor:publish --tag="frontline-api-config"
 
 Every option in `config/frontline-api.php` is documented inline.
 
-The other publish tags:
+The other publish tag:
 
 | Tag | Publishes |
 |---|---|
-| `frontline-api-migrations` | the migrations, in the steps below |
-| `frontline-api` | every group at once, the migrations included |
+| `frontline-api` | every group at once |
 
-The migrations run from the package with `php artisan migrate`, and the package keeps
-registering them after they are published. To keep them in the application instead, call
+The migrations run from the package with `php artisan migrate`, and no tag publishes them. To keep
+the tables in the application's own migrations instead, call
 `\Pushery\FrontlineApi\FrontlineApiServiceProvider::ignoreMigrations(tablesExist: true)` in the `register`
-method of one of the application's service providers before the application's first
-`php artisan migrate`, then publish and run them. `tablesExist: true` says the application
-migrates the copy, so what the package schedules against its tables keeps running:
-
-```bash
-php artisan vendor:publish --tag="frontline-api-migrations"
-php artisan migrate
-```
-
-Publish them only after that call, through this tag or through the `frontline-api` tag, which
-publishes the migrations with every other group. Without the call, the name `vendor:publish` gave
-a copy decides what `migrate` does with it. A copy named with the current date runs after the
-package's own file has created the table, finds the table and leaves it as it is, so a change made
-in the copy never reaches the table. A copy that kept the package's file name is the same migration
-as that file, and `migrate` runs it once.
+method of one of the application's service providers, and copy the files from
+`vendor/pushery/frontline-api-for-laravel/database/migrations` into `database/migrations` under
+their own names. Where the migrations have already run from the package, the `migrations` table
+recognizes the copies as run.
 
 `tablesExist: true` keeps the package's schedule, which every minute sends the heartbeat,
 publishes the sheets that changed and counts the meter into these tables, and once a day prunes
 the counts older than the retention and the keys proven last before then.
 `ignoreMigrations()` alone declines the tables and takes all of that off the schedule.
 
-Publish the migrations once. For a migration a later release adds, which its release notes name,
-copy that one file from `vendor/pushery/frontline-api-for-laravel/database/migrations` into
-`database/migrations` under a name like the copies already there: renamed to start with the
-current date where they carry the date they were published on, under its own name where they
-kept theirs. Then run `php artisan migrate`. Publishing the tag again writes a second copy of each
-migration it names with the current date, and `migrate` runs each one: it finds its table and
-leaves it as it is, so a change made in a second copy never reaches the table. Where the
-migrations have already run from the package, copy the files under their own names instead of
-publishing them, so the `migrations` table recognizes them as run.
+For a migration a later release adds, which its release notes name, copy that one file the same
+way, then run `php artisan migrate`. An application whose copies carry the date of an earlier
+publish copies it renamed to start with today's date, so that it runs after them.
 
 ### 3. Apply the package
 
@@ -141,6 +123,11 @@ so the key source keeps a key without a tenant part in `KeyScope::product()` and
 the `KeyScope::tenant()` of that part. Where the application checks a key itself, read it with
 `HouseKey::bearerFrom($request)` and `HouseKey::read()`, never with Laravel's `bearerToken()`, which
 takes headers the gateway refuses.
+
+In a test that needs to know the key the application issues, name its id and secret with
+`HouseKey::drawUsing()`, whose callback returns both for each key, and call
+`HouseKey::drawNormally()` once the test is done, rather than composing the key in the test in place
+of the code that issues it.
 
 To give a key the abilities the routes ask for, read them with
 `\Pushery\FrontlineApi\Routing\RouteAbilities::required()`, from the same declarations as the
