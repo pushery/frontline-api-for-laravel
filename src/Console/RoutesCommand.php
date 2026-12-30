@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository;
 use Pushery\FrontlineApi\Routing\RouteDeclaration;
 use Pushery\FrontlineApi\Routing\RouteDeclarations;
 use Pushery\FrontlineApi\Support\Quantity;
+use Pushery\FrontlineApi\Support\ReadsSwitches;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
@@ -27,6 +28,8 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 #[AsCommand(name: 'frontline:routes')]
 final class RoutesCommand extends Command
 {
+    use ReadsSwitches;
+
     /**
      * The route list where `frontline-api.routes_file` names none, relative to the application's
      * base path, the default of the shipped config file.

@@ -9,6 +9,7 @@ use Illuminate\Contracts\Config\Repository;
 use InvalidArgumentException;
 use Pushery\FrontlineApi\Signing\SigningKey;
 use Pushery\FrontlineApi\Signing\SigningKeys;
+use Pushery\FrontlineApi\Support\ReadsSwitches;
 use RuntimeException;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
@@ -24,6 +25,8 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 #[AsCommand(name: 'frontline:signing-key')]
 final class SigningKeyCommand extends Command
 {
+    use ReadsSwitches;
+
     /**
      * The steps of a change of the signing key, after the new key is made with `--next`.
      */

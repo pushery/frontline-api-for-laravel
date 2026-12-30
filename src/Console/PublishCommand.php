@@ -18,6 +18,7 @@ use Pushery\FrontlineApi\Keys\KeyScope;
 use Pushery\FrontlineApi\Sheets\PublishedSheet;
 use Pushery\FrontlineApi\Sheets\PublishedSheets;
 use Pushery\FrontlineApi\Sheets\SheetStore;
+use Pushery\FrontlineApi\Support\ReadsSwitches;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 use Throwable;
@@ -36,6 +37,8 @@ use Throwable;
 #[AsCommand(name: 'frontline:publish')]
 final class PublishCommand extends Command
 {
+    use ReadsSwitches;
+
     /**
      * @var string
      */
