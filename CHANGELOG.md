@@ -4,6 +4,16 @@ All notable changes to `pushery/frontline-api-for-laravel` are documented here. 
 
 A release carries only the sections that have an entry, in this order: `### ⚠️ Breaking`, `### ✨ Added`, `### 🔧 Changed`, `### ⚡ Performance`, `### 🐛 Fixed`, `### 🔒 Security`, `### 🧹 Deprecated`, `### 🗑️ Removed` and `### 📚 Documentation`.
 
+## [0.3.1] - 2026-12-30
+
+### 🐛 Fixed
+
+- **`frontline:routes` with `--check` writes nothing when code calls it.** A switch handed over from code can arrive as the text `1`, as in `Artisan::call('frontline:routes', ['--check' => '1'])`. The command took the text for no switch and wrote the route list, `frontline:publish` with `--force` left an unchanged sheet alone, and with `--product` it published the key sheets as well. `frontline:publish`, `frontline:routes`, `frontline:signing-key` and `frontline:status` now read `1`, `true`, `yes` and `on` as on, `0`, `false`, `no` and `off` as off, and refuse any other value before they change anything. Nothing changes on the command line.
+
+### 📚 Documentation
+
+- **The page on configuration says which Redis client keeps the database of a socket it takes over.** It said of both clients that a persistent connection without `database` can stay on the database another connection selected. Predis resets such a socket from 3.9.0 on, PhpRedis and an older Predis do not. The Boost skill says the same. The package still refuses such a connection under either client.
+
 ## [0.3.0] - 2026-12-21
 
 ### ⚠️ Breaking
@@ -250,7 +260,8 @@ A release carries only the sections that have an entry, in this order: `### ⚠�
 - **The gateway.** The requirements and the Boost skill name the Frontline API gateway, which runs as a separate service in front of the API host and is not publicly available yet.
 - **The quick start.** The README's usage section names every setting a first publication needs in `config/frontline-api.php`: the product, its environment, the API host, the Redis connection, the disk for the copies, and the classes the keys and tiers come from. It also says that the scheduler and a queue worker have to run.
 
-[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/pushery/frontline-api-for-laravel/compare/v0.1.0...v0.1.1

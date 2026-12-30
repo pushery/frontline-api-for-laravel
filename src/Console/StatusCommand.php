@@ -19,6 +19,7 @@ use Pushery\FrontlineApi\Models\RouteBlock;
 use Pushery\FrontlineApi\Routing\RouteDeclarations;
 use Pushery\FrontlineApi\Sheets\PublishedSheets;
 use Pushery\FrontlineApi\Status\FrontlineState;
+use Pushery\FrontlineApi\Support\ReadsSwitches;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Formatter\OutputFormatter;
 
@@ -40,6 +41,8 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 #[AsCommand(name: 'frontline:status')]
 final class StatusCommand extends Command
 {
+    use ReadsSwitches;
+
     /**
      * @var string
      */

@@ -377,8 +377,8 @@ what to do, and `signature` is still judged.
 - A database other than 0 on the `frontline` Redis connection, also in the path of its `url` or in
   its `options`. The gateways read only database 0, and the package refuses such a connection.
 - A persistent `frontline` Redis connection without `database`. Neither client selects a database
-  the connection does not name, so it can stay on the database another connection selected, and
-  the package refuses such a connection.
+  the connection does not name, so with PhpRedis and a Predis before 3.9.0 it can stay on the
+  database another connection selected. The package refuses such a connection under either client.
 - A default cache store that holds no lock for every worker that publishes: `CACHE_STORE=null`,
   `array` outside a test suite, since it locks only within its own process, or `file` on more than
   one server. Publishing takes a lock for each sheet and for the heartbeat from that store, and
